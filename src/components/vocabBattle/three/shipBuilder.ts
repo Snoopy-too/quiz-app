@@ -16,19 +16,21 @@ export interface BattleshipRig {
 
 export function createBattleship(options: {
   variant: "own" | "enemy";
+  factionColor?: "teal" | "red";
   x: number;
   z: number;
 }): BattleshipRig {
   const isOwn = options.variant === "own";
-  const hullColor = isOwn ? VOCAB_BATTLE_PALETTE.ownShipHull : VOCAB_BATTLE_PALETTE.enemyShipHull;
-  const deckColor = isOwn ? VOCAB_BATTLE_PALETTE.ownShipDeck : VOCAB_BATTLE_PALETTE.enemyShipDeck;
-  const accentColor = isOwn
+  const isTeal = options.factionColor ? options.factionColor === "teal" : isOwn;
+  const hullColor = isTeal ? VOCAB_BATTLE_PALETTE.ownShipHull : VOCAB_BATTLE_PALETTE.enemyShipHull;
+  const deckColor = isTeal ? VOCAB_BATTLE_PALETTE.ownShipDeck : VOCAB_BATTLE_PALETTE.enemyShipDeck;
+  const accentColor = isTeal
     ? VOCAB_BATTLE_PALETTE.ownShipAccent
     : VOCAB_BATTLE_PALETTE.enemyShipAccent;
-  const stripeColor = isOwn
+  const stripeColor = isTeal
     ? VOCAB_BATTLE_PALETTE.ownShipStripe
     : VOCAB_BATTLE_PALETTE.enemyShipStripe;
-  const pennantColor = isOwn
+  const pennantColor = isTeal
     ? VOCAB_BATTLE_PALETTE.ownShipPennant
     : VOCAB_BATTLE_PALETTE.enemyShipPennant;
 

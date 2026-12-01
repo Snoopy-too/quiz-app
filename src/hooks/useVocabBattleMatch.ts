@@ -50,6 +50,11 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
   const [flightRemainingMs, setFlightRemainingMs] = useState<number>(0);
   const [dudCooldownRemainingMs, setDudCooldownRemainingMs] = useState<number>(0);
   const [creatingRematch, setCreatingRematch] = useState(false);
+  const [restartOffer, setRestartOffer] = useState<{
+    requesterRole: PlayerRole;
+    requesterName: string;
+  } | null>(null);
+  const [partnerLeftName, setPartnerLeftName] = useState<string | null>(null);
 
   const matchRef = useRef<VocabBattleMatchRecord | null>(null);
   const stateRef = useRef<LiveBattleState | null>(null);
@@ -228,6 +233,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         }
         matchRef.current = fetched;
         setMatch(fetched);
+        setRestartOffer(null);
+        setPartnerLeftName(null);
 
         if (fetched.status === "completed") {
           completedSentRef.current = true;
@@ -332,7 +339,33 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       }
 
       if (event.type === "rematch_created") {
+        setRestartOffer(null);
         onRematchNavRef.current(event.nextMatchId);
+        return;
+      }
+
+      if (event.type === "restart_requested") {
+        setRestartOffer({
+          requesterRole: event.requesterRole,
+          requesterName: event.requesterName,
+        });
+        return;
+      }
+
+      if (event.type === "restart_declined" || event.type === "restart_cancelled") {
+        setRestartOffer(null);
+        return;
+      }
+
+      if (event.type === "match_ended") {
+        clearTurnTimers();
+        setRestartOffer(null);
+        setPartnerLeftName(event.leaverName);
+        if (curMatch) {
+          const cancelledMatch = { ...curMatch, status: "cancelled" as const };
+          matchRef.current = cancelledMatch;
+          setMatch(cancelledMatch);
+        }
         return;
       }
 
@@ -678,10 +711,82 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     }
   }, [creatingRematch]);
 
+  const requestMidGameRestart = useCallback(async () => {
+    const curMatch = matchRef.current;
+    const role = myRoleRef.current;
+    if (!curMatch || !role || curMatch.status !== "active") return;
+
+    const myName =
+      role === "host" ? curMatch.host_name : (curMatch.guest_name ?? "Partner");
+    const offer = { requesterRole: role, requesterName: myName };
+    setRestartOffer(offer);
+    await realtimeRef.current?.send({
+      type: "restart_requested",
+      requesterRole: role,
+      requesterName: myName,
+    });
+  }, []);
+
+  const cancelMidGameRestart = useCallback(async () => {
+    const role = myRoleRef.current;
+    setRestartOffer(null);
+    if (!role) return;
+    await realtimeRef.current?.send({
+      type: "restart_cancelled",
+      requesterRole: role,
+    });
+  }, []);
+
+  const declineMidGameRestart = useCallback(async () => {
+    const role = myRoleRef.current;
+    setRestartOffer(null);
+    if (!role) return;
+    await realtimeRef.current?.send({
+      type: "restart_declined",
+      responderRole: role,
+    });
+  }, []);
+
+  const acceptMidGameRestart = useCallback(async () => {
+    const curMatch = matchRef.current;
+    if (!curMatch || creatingRematch) return;
+    setCreatingRematch(true);
+    clearTurnTimers();
+    try {
+      await cancelBattleMatch(curMatch.id);
+      const nextMatch = await createBattleRematch(curMatch.id);
+      setRestartOffer(null);
+      await realtimeRef.current?.send({
+        type: "rematch_created",
+        previousMatchId: curMatch.id,
+        nextMatchId: nextMatch.id,
+      });
+      onRematchNavRef.current(nextMatch.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not restart match.");
+    } finally {
+      setCreatingRematch(false);
+    }
+  }, [creatingRematch, clearTurnTimers]);
+
   const leaveMatch = useCallback(async () => {
     const curMatch = matchRef.current;
+    const role = myRoleRef.current;
     if (!curMatch) return;
     if (curMatch.status === "waiting" || curMatch.status === "active") {
+      if (role) {
+        const myName =
+          role === "host" ? curMatch.host_name : (curMatch.guest_name ?? "Partner");
+        try {
+          await realtimeRef.current?.send({
+            type: "match_ended",
+            leaverRole: role,
+            leaverName: myName,
+          });
+        } catch {
+          // Ignore broadcast failure when leaving
+        }
+      }
       try {
         await cancelBattleMatch(curMatch.id);
       } catch {
@@ -722,11 +827,17 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     flightRemainingMs: isFlightActive ? flightRemainingMs : 0,
     dudCooldownRemainingMs: isFlightActive ? dudCooldownRemainingMs : 0,
     creatingRematch,
+    restartOffer,
+    partnerLeftName,
     activeDefensePairs,
     itemsById,
     fireTorpedo,
     submitDefenseChoice,
     requestRematch,
+    requestMidGameRestart,
+    cancelMidGameRestart,
+    declineMidGameRestart,
+    acceptMidGameRestart,
     leaveMatch,
     registerSceneListener,
   };
