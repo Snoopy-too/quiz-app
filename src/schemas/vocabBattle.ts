@@ -181,6 +181,24 @@ export const BattleBroadcastEventSchema = z.discriminatedUnion("type", [
     nextMatchId: z.string().uuid(),
   }),
   z.object({
+    type: z.literal("restart_requested"),
+    requesterRole: PlayerRoleSchema,
+    requesterName: z.string(),
+  }),
+  z.object({
+    type: z.literal("restart_declined"),
+    responderRole: PlayerRoleSchema,
+  }),
+  z.object({
+    type: z.literal("restart_cancelled"),
+    requesterRole: PlayerRoleSchema,
+  }),
+  z.object({
+    type: z.literal("match_ended"),
+    leaverRole: PlayerRoleSchema,
+    leaverName: z.string(),
+  }),
+  z.object({
     type: z.literal("sync_request"),
     requesterRole: PlayerRoleSchema,
   }),

@@ -1188,7 +1188,9 @@
       "artilleryHint": "Tap any Japanese word to launch it at your opponent.",
       "ammoRemaining": "{{count}} left",
       "braceForImpact": "Stand By — Defense Deck",
-      "opponentChoosing": "{{name}} is choosing a vocabulary torpedo to fire at you."
+      "opponentChoosing": "{{name}} is choosing a vocabulary torpedo to fire at you.",
+      "mainMenu": "Return to Main Menu",
+      "partnerLeftDesc": "{{name}} left the battle."
     },
     "summary": {
       "victory": "Victory!",
@@ -1238,6 +1240,21 @@
       "differentSchool": "You can only join classmates from your school or class.",
       "noActiveList": "Your teacher has not activated a vocabulary list yet.",
       "noTeacherLinked": "Link your account to a teacher before starting Vocab Battle."
+    },
+    "menu": {
+      "button": "Menu",
+      "title": "Battle Menu",
+      "subtitle": "Restart together with your partner or leave this match.",
+      "resume": "Resume Battle",
+      "requestRestart": "Request Restart (Both Confirm)",
+      "toLobby": "Vocab Battle Lobby"
+    },
+    "restart": {
+      "waitingForPartner": "Waiting for {{name}} to confirm restart...",
+      "partnerRequested": "{{name}} wants to restart the match.",
+      "accept": "Accept Restart",
+      "keepPlaying": "Keep Playing",
+      "pendingLabel": "Restart request pending..."
     }
   }
 }

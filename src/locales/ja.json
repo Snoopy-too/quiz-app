@@ -1188,7 +1188,9 @@
       "artilleryHint": "日本語の単語をタップして相手に発射しよう。",
       "ammoRemaining": "残り {{count}} 発",
       "braceForImpact": "防御待機中",
-      "opponentChoosing": "{{name}} が発射する単語を選んでいます。"
+      "opponentChoosing": "{{name}} が発射する単語を選んでいます。",
+      "mainMenu": "メインメニューへ戻る",
+      "partnerLeftDesc": "{{name}} が対戦を退出しました。"
     },
     "summary": {
       "victory": "勝利！",
@@ -1238,6 +1240,21 @@
       "differentSchool": "同じ学校またはクラスの生徒のバトルにのみ参加できます。",
       "noActiveList": "先生がまだ単語リストを有効にしていません。",
       "noTeacherLinked": "ボキャブバトルを始める前に先生とアカウントを連携してください。"
+    },
+    "menu": {
+      "button": "メニュー",
+      "title": "バトルメニュー",
+      "subtitle": "ペアで相談してやり直すか、対戦を終了します。",
+      "resume": "バトルに戻る",
+      "requestRestart": "やり直しを提案する（双方の確認が必要）",
+      "toLobby": "ボキャブバトルロビー"
+    },
+    "restart": {
+      "waitingForPartner": "{{name}} のやり直し確認を待っています...",
+      "partnerRequested": "{{name}} がバトルのやり直しを希望しています。",
+      "accept": "やり直す",
+      "keepPlaying": "このまま続ける",
+      "pendingLabel": "やり直し確認中..."
     }
   }
 }

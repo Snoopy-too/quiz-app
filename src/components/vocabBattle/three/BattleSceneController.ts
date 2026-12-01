@@ -76,9 +76,22 @@ export class BattleSceneController {
 
     this.container.appendChild(this.renderer.domElement);
 
+    const ownColor = this.myRole === "host" ? "teal" : "red";
+    const enemyColor = this.myRole === "host" ? "red" : "teal";
+
     this.oceanRig = createOceanAndSky(this.scene);
-    this.ownShip = createBattleship({ variant: "own", x: OWN_SHIP_X, z: OWN_SHIP_Z });
-    this.enemyShip = createBattleship({ variant: "enemy", x: ENEMY_SHIP_X, z: ENEMY_SHIP_Z });
+    this.ownShip = createBattleship({
+      variant: "own",
+      factionColor: ownColor,
+      x: OWN_SHIP_X,
+      z: OWN_SHIP_Z,
+    });
+    this.enemyShip = createBattleship({
+      variant: "enemy",
+      factionColor: enemyColor,
+      x: ENEMY_SHIP_X,
+      z: ENEMY_SHIP_Z,
+    });
     this.scene.add(this.ownShip.root);
     this.scene.add(this.enemyShip.root);
 

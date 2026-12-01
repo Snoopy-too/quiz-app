@@ -9,7 +9,9 @@ import {
   Crosshair,
   Flame,
   Heart,
+  Home,
   LogOut,
+  Menu,
   RotateCcw,
   Shield,
   ShieldAlert,
@@ -18,7 +20,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { Badge, Button, Card, CardBody, Spinner, useToast } from "../ui";
+import { Badge, Button, Card, CardBody, Dialog, Spinner, useToast } from "../ui";
 import ConfirmModal from "../common/ConfirmModal";
 import { useVocabBattleMatch } from "../../hooks/useVocabBattleMatch";
 import BattleCanvas3D from "./three/BattleCanvas3D";
@@ -39,7 +41,11 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   const toast = useToast();
   const userId = appState?.currentUser?.id;
 
+  const [showBattleMenu, setShowBattleMenu] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [pendingLeaveDestination, setPendingLeaveDestination] = useState<
+    "/student/vocab-battle" | "/student"
+  >("/student/vocab-battle");
 
   const {
     match,
@@ -51,11 +57,17 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
     flightRemainingMs,
     dudCooldownRemainingMs,
     creatingRematch,
+    restartOffer,
+    partnerLeftName,
     activeDefensePairs,
     itemsById,
     fireTorpedo,
     submitDefenseChoice,
     requestRematch,
+    requestMidGameRestart,
+    cancelMidGameRestart,
+    declineMidGameRestart,
+    acceptMidGameRestart,
     leaveMatch,
     registerSceneListener,
   } = useVocabBattleMatch({
@@ -76,10 +88,16 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
     }
   };
 
+  const openLeaveConfirm = (destination: "/student/vocab-battle" | "/student") => {
+    setPendingLeaveDestination(destination);
+    setShowBattleMenu(false);
+    setShowLeaveConfirm(true);
+  };
+
   const handleConfirmLeave = async () => {
     setShowLeaveConfirm(false);
     await leaveMatch();
-    navigate("/student/vocab-battle");
+    navigate(pendingLeaveDestination);
   };
 
   const myAmmoItems = useMemo(() => {
@@ -111,10 +129,20 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
               {t("vocabBattle.arena.unavailableTitle", "Match unavailable")}
             </h1>
             <p className="text-sm text-ink-muted">{error ?? "Could not join this match."}</p>
-            <Button className="w-full" onClick={() => navigate("/student/vocab-battle")}>
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              {t("vocabBattle.arena.backToLobby", "Back to Vocab Battle")}
-            </Button>
+            <div className="space-y-2.5">
+              <Button className="w-full" onClick={() => navigate("/student/vocab-battle")}>
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                {t("vocabBattle.arena.backToLobby", "Back to Vocab Battle")}
+              </Button>
+              <Button
+                variant="secondary"
+                className="w-full"
+                onClick={() => navigate("/student")}
+              >
+                <Home className="h-4 w-4" aria-hidden="true" />
+                {t("vocabBattle.arena.mainMenu", "Return to Main Menu")}
+              </Button>
+            </div>
           </CardBody>
         </Card>
       </div>
@@ -131,12 +159,27 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
               {t("vocabBattle.arena.cancelledTitle", "Match ended")}
             </h1>
             <p className="text-sm text-ink-muted">
-              {t("vocabBattle.arena.cancelledDesc", "A player left the battle.")}
+              {partnerLeftName
+                ? t("vocabBattle.arena.partnerLeftDesc", {
+                    name: partnerLeftName,
+                    defaultValue: "{{name}} left the battle.",
+                  })
+                : t("vocabBattle.arena.cancelledDesc", "A player left the battle.")}
             </p>
-            <Button className="w-full" onClick={() => navigate("/student/vocab-battle")}>
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              {t("vocabBattle.arena.backToLobby", "Back to Vocab Battle")}
-            </Button>
+            <div className="space-y-2.5">
+              <Button className="w-full" onClick={() => navigate("/student/vocab-battle")}>
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                {t("vocabBattle.arena.backToLobby", "Back to Vocab Battle")}
+              </Button>
+              <Button
+                variant="secondary"
+                className="w-full"
+                onClick={() => navigate("/student")}
+              >
+                <Home className="h-4 w-4" aria-hidden="true" />
+                {t("vocabBattle.arena.mainMenu", "Return to Main Menu")}
+              </Button>
+            </div>
           </CardBody>
         </Card>
       </div>
@@ -191,9 +234,31 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
               <span>{t("vocabBattle.waiting.listening", "Ready — waiting for opponent to join...")}</span>
             </div>
 
-            <Button variant="ghost" className="w-full" onClick={handleConfirmLeave}>
-              {t("common.cancel")}
-            </Button>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Button
+                variant="secondary"
+                className="flex-1"
+                onClick={async () => {
+                  setPendingLeaveDestination("/student/vocab-battle");
+                  await leaveMatch();
+                  navigate("/student/vocab-battle");
+                }}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                variant="ghost"
+                className="flex-1"
+                onClick={async () => {
+                  setPendingLeaveDestination("/student");
+                  await leaveMatch();
+                  navigate("/student");
+                }}
+              >
+                <Home className="h-4 w-4" aria-hidden="true" />
+                {t("vocabBattle.arena.mainMenu", "Return to Main Menu")}
+              </Button>
+            </div>
           </CardBody>
         </Card>
       </div>
@@ -219,6 +284,12 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   const myShots = myRole === "host" ? battleState.hostShotsFired : battleState.guestShotsFired;
   const myIntercepts = myRole === "host" ? battleState.hostIntercepts : battleState.guestIntercepts;
   const myMissedWords = battleState.missedWords.filter((m) => m.defenderRole === myRole);
+
+  const myIsTeal = myRole === "host";
+  const myHeartClass = myIsTeal ? "text-brand-300" : "text-danger-600";
+  const myBarClass = myIsTeal ? "bg-brand-400" : "bg-danger-600";
+  const enemyHeartClass = myIsTeal ? "text-danger-600" : "text-brand-300";
+  const enemyBarClass = myIsTeal ? "bg-danger-600" : "bg-brand-400";
 
   const activeShot = battleState.activeShot;
   const flightPct =
@@ -253,19 +324,19 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
               <div className="flex items-center justify-between gap-2 text-xs font-semibold">
                 <span className="truncate">{myName}</span>
                 <span className="inline-flex items-center gap-1 shrink-0">
-                  <Heart className="h-3.5 w-3.5 text-brand-300" aria-hidden="true" />
+                  <Heart className={`h-3.5 w-3.5 ${myHeartClass}`} aria-hidden="true" />
                   {myHp}/{maxHp}
                 </span>
               </div>
               <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/15">
                 <div
-                  className="h-full rounded-full bg-brand-400 transition-all duration-300"
+                  className={`h-full rounded-full ${myBarClass} transition-all duration-300`}
                   style={{ width: `${(myHp / Math.max(1, maxHp)) * 100}%` }}
                 />
               </div>
             </div>
 
-            {/* Leave / Status Controls */}
+            {/* Menu & Connection Status Controls */}
             <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
               <span
                 title={
@@ -283,11 +354,12 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
               </span>
               <button
                 type="button"
-                onClick={() => setShowLeaveConfirm(true)}
-                aria-label={t("vocabBattle.arena.leaveMatch", "Leave match")}
-                className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/20 bg-brand-900/80 text-white transition hover:bg-danger-600"
+                onClick={() => setShowBattleMenu(true)}
+                aria-label={t("vocabBattle.menu.button", "Menu")}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/25 bg-brand-900/85 px-3 text-xs font-bold text-white shadow-sm backdrop-blur-md transition hover:bg-brand-800 active:scale-95"
               >
-                <LogOut className="h-4 w-4" aria-hidden="true" />
+                <Menu className="h-4 w-4" aria-hidden="true" />
+                <span>{t("vocabBattle.menu.button", "Menu")}</span>
               </button>
             </div>
 
@@ -296,13 +368,13 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
               <div className="flex items-center justify-between gap-2 text-xs font-semibold">
                 <span className="truncate">{enemyName}</span>
                 <span className="inline-flex items-center gap-1 shrink-0">
-                  <Heart className="h-3.5 w-3.5 text-danger-600" aria-hidden="true" />
+                  <Heart className={`h-3.5 w-3.5 ${enemyHeartClass}`} aria-hidden="true" />
                   {enemyHp}/{maxHp}
                 </span>
               </div>
               <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/15">
                 <div
-                  className="h-full rounded-full bg-danger-600 transition-all duration-300"
+                  className={`h-full rounded-full ${enemyBarClass} transition-all duration-300`}
                   style={{ width: `${(enemyHp / Math.max(1, maxHp)) * 100}%` }}
                 />
               </div>
@@ -374,6 +446,53 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
 
       {/* Interactive Word Deck Panel */}
       <div className="flex min-h-0 flex-1 flex-col border-t border-line bg-surface md:landscape:border-l md:landscape:border-t-0">
+        {/* Non-blocking Mutual Mid-Game Restart Banner */}
+        {restartOffer && !isFinished && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warning-500/40 bg-amber-50 px-4 py-2.5 text-xs sm:text-sm">
+            {restartOffer.requesterRole === myRole ? (
+              <>
+                <span className="font-semibold text-amber-950">
+                  {t("vocabBattle.restart.waitingForPartner", {
+                    name: enemyName,
+                    defaultValue: "Waiting for {{name}} to confirm restart...",
+                  })}
+                </span>
+                <Button size="sm" variant="secondary" onClick={cancelMidGameRestart}>
+                  {t("common.cancel")}
+                </Button>
+              </>
+            ) : (
+              <>
+                <span className="font-semibold text-amber-950">
+                  {t("vocabBattle.restart.partnerRequested", {
+                    name: restartOffer.requesterName,
+                    defaultValue: "{{name}} wants to restart the match.",
+                  })}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={creatingRematch}
+                    onClick={acceptMidGameRestart}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t("vocabBattle.restart.accept", "Accept Restart")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={creatingRematch}
+                    onClick={declineMidGameRestart}
+                  >
+                    {t("vocabBattle.restart.keepPlaying", "Keep Playing")}
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {isDefendingNow && activeShot ? (
           /* DEFENSE DECK */
           <>
@@ -606,29 +725,96 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
                 )}
               </div>
 
-              <div className="flex flex-col gap-2.5 sm:flex-row">
+              <div className="flex flex-col gap-2.5">
                 <Button
                   size="lg"
-                  className="flex-1"
+                  className="w-full"
                   loading={creatingRematch}
                   onClick={requestRematch}
                 >
                   <RotateCcw className="h-4 w-4" aria-hidden="true" />
                   {t("vocabBattle.summary.rematch", "Instant Rematch")}
                 </Button>
-                <Button
-                  size="lg"
-                  variant="secondary"
-                  className="flex-1"
-                  onClick={() => navigate("/student/vocab-battle")}
-                >
-                  {t("vocabBattle.arena.backToLobby", "Back to Lobby")}
-                </Button>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <Button
+                    size="lg"
+                    variant="secondary"
+                    onClick={() => navigate("/student/vocab-battle")}
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    {t("vocabBattle.arena.backToLobby", "Back to Vocab Battle")}
+                  </Button>
+                  <Button
+                    size="lg"
+                    variant="secondary"
+                    onClick={() => navigate("/student")}
+                  >
+                    <Home className="h-4 w-4" aria-hidden="true" />
+                    {t("vocabBattle.arena.mainMenu", "Return to Main Menu")}
+                  </Button>
+                </div>
               </div>
             </CardBody>
           </Card>
         </div>
       )}
+
+      {/* Battle Options Menu Dialog */}
+      <Dialog
+        open={showBattleMenu}
+        onClose={() => setShowBattleMenu(false)}
+        title={t("vocabBattle.menu.title", "Battle Menu")}
+        description={t(
+          "vocabBattle.menu.subtitle",
+          "Restart together with your partner or leave this match.",
+        )}
+        size="sm"
+        footer={
+          <Button variant="secondary" className="w-full" onClick={() => setShowBattleMenu(false)}>
+            {t("vocabBattle.menu.resume", "Resume Battle")}
+          </Button>
+        }
+      >
+        <div className="space-y-3">
+          {!isFinished && (
+            <Button
+              size="lg"
+              variant="secondary"
+              className="w-full justify-start"
+              disabled={Boolean(restartOffer)}
+              onClick={async () => {
+                setShowBattleMenu(false);
+                await requestMidGameRestart();
+              }}
+            >
+              <RotateCcw className="h-4 w-4 text-brand-600" aria-hidden="true" />
+              <span>
+                {restartOffer
+                  ? t("vocabBattle.restart.pendingLabel", "Restart request pending...")
+                  : t("vocabBattle.menu.requestRestart", "Request Restart (Both Confirm)")}
+              </span>
+            </Button>
+          )}
+          <Button
+            size="lg"
+            variant="secondary"
+            className="w-full justify-start"
+            onClick={() => openLeaveConfirm("/student/vocab-battle")}
+          >
+            <LogOut className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+            <span>{t("vocabBattle.menu.toLobby", "Vocab Battle Lobby")}</span>
+          </Button>
+          <Button
+            size="lg"
+            variant="secondary"
+            className="w-full justify-start text-danger-600 hover:bg-red-50"
+            onClick={() => openLeaveConfirm("/student")}
+          >
+            <Home className="h-4 w-4 text-danger-600" aria-hidden="true" />
+            <span>{t("vocabBattle.arena.mainMenu", "Return to Main Menu")}</span>
+          </Button>
+        </div>
+      </Dialog>
 
       <ConfirmModal
         isOpen={showLeaveConfirm}
