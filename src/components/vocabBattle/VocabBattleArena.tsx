@@ -291,6 +291,35 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   const enemyHeartClass = myIsTeal ? "text-danger-600" : "text-brand-300";
   const enemyBarClass = myIsTeal ? "bg-danger-600" : "bg-brand-400";
 
+  const renderArmorBar = (hp: number, total: number, barClass: string) => {
+    const safeTotal = Math.max(1, total);
+    if (safeTotal <= 12) {
+      return (
+        <div className="mt-1.5 flex w-full gap-1" aria-hidden="true">
+          {Array.from({ length: safeTotal }, (_, idx) => {
+            const active = idx < hp;
+            return (
+              <span
+                key={idx}
+                className={`h-2 flex-1 rounded-sm transition-all duration-300 ${
+                  active ? `${barClass} shadow-sm` : "bg-white/15"
+                }`}
+              />
+            );
+          })}
+        </div>
+      );
+    }
+    return (
+      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/15">
+        <div
+          className={`h-full rounded-full ${barClass} transition-all duration-300`}
+          style={{ width: `${(hp / safeTotal) * 100}%` }}
+        />
+      </div>
+    );
+  };
+
   const activeShot = battleState.activeShot;
   const flightPct =
     activeShot && activeShot.travelDurationMs > 0
@@ -320,20 +349,21 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col gap-2 p-2.5 sm:p-3">
           <div className="flex items-start justify-between gap-2">
             {/* My Ship HP */}
-            <div className="pointer-events-auto min-w-0 flex-1 rounded-xl border border-white/20 bg-brand-900/80 px-3 py-2 text-white backdrop-blur-md">
+            <div className="pointer-events-auto min-w-0 flex-1 rounded-xl border border-white/20 bg-brand-900/80 px-3 py-2 text-white shadow-sm backdrop-blur-md">
               <div className="flex items-center justify-between gap-2 text-xs font-semibold">
-                <span className="truncate">{myName}</span>
-                <span className="inline-flex items-center gap-1 shrink-0">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${myBarClass} ring-2 ring-white/30`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{myName}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 shrink-0 font-mono">
                   <Heart className={`h-3.5 w-3.5 ${myHeartClass}`} aria-hidden="true" />
                   {myHp}/{maxHp}
                 </span>
               </div>
-              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/15">
-                <div
-                  className={`h-full rounded-full ${myBarClass} transition-all duration-300`}
-                  style={{ width: `${(myHp / Math.max(1, maxHp)) * 100}%` }}
-                />
-              </div>
+              {renderArmorBar(myHp, maxHp, myBarClass)}
             </div>
 
             {/* Menu & Connection Status Controls */}
@@ -364,20 +394,21 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
             </div>
 
             {/* Enemy Ship HP */}
-            <div className="pointer-events-auto min-w-0 flex-1 rounded-xl border border-white/20 bg-brand-900/80 px-3 py-2 text-white backdrop-blur-md">
+            <div className="pointer-events-auto min-w-0 flex-1 rounded-xl border border-white/20 bg-brand-900/80 px-3 py-2 text-white shadow-sm backdrop-blur-md">
               <div className="flex items-center justify-between gap-2 text-xs font-semibold">
-                <span className="truncate">{enemyName}</span>
-                <span className="inline-flex items-center gap-1 shrink-0">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${enemyBarClass} ring-2 ring-white/30`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{enemyName}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 shrink-0 font-mono">
                   <Heart className={`h-3.5 w-3.5 ${enemyHeartClass}`} aria-hidden="true" />
                   {enemyHp}/{maxHp}
                 </span>
               </div>
-              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/15">
-                <div
-                  className={`h-full rounded-full ${enemyBarClass} transition-all duration-300`}
-                  style={{ width: `${(enemyHp / Math.max(1, maxHp)) * 100}%` }}
-                />
-              </div>
+              {renderArmorBar(enemyHp, maxHp, enemyBarClass)}
             </div>
           </div>
 
@@ -444,8 +475,8 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
         )}
       </div>
 
-      {/* Interactive Word Deck Panel */}
-      <div className="flex min-h-0 flex-1 flex-col border-t border-line bg-surface md:landscape:border-l md:landscape:border-t-0">
+      {/* Interactive Word Deck Panel (Naval Command Deck) */}
+      <div className="battle-deck-grid flex min-h-0 flex-1 flex-col border-t border-line md:landscape:border-l md:landscape:border-t-0">
         {/* Non-blocking Mutual Mid-Game Restart Banner */}
         {restartOffer && !isFinished && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warning-500/40 bg-amber-50 px-4 py-2.5 text-xs sm:text-sm">
@@ -496,7 +527,7 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
         {isDefendingNow && activeShot ? (
           /* DEFENSE DECK */
           <>
-            <div className="border-b border-line bg-danger-600/10 px-4 py-3">
+            <div className="border-b border-danger-600/25 bg-surface/90 px-4 py-3 backdrop-blur-sm">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-xs font-bold uppercase tracking-wider text-danger-600">
@@ -506,7 +537,7 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
                     {activeShot.ja}
                   </p>
                 </div>
-                <div className="shrink-0 text-right">
+                <div className="shrink-0 rounded-lg border border-danger-600/30 bg-danger-600/10 px-2.5 py-1 text-right">
                   <span className="font-mono text-lg font-bold text-danger-600">
                     {(flightRemainingMs / 1000).toFixed(1)}s
                   </span>
@@ -548,10 +579,10 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
                     type="button"
                     disabled={isDudLocked}
                     onClick={() => submitDefenseChoice(opt.id)}
-                    className={`min-h-[54px] rounded-xl border-2 px-3 py-2.5 text-center text-sm sm:text-base font-bold transition-transform active:scale-95 ${
+                    className={`min-h-[56px] rounded-xl border-2 border-b-4 px-3 py-2.5 text-center text-sm sm:text-base font-bold transition-all ${
                       isDudLocked
-                        ? "cursor-not-allowed border-line bg-surface-muted text-ink-muted opacity-60"
-                        : "border-brand-200 bg-surface text-ink shadow-sm hover:border-brand-500 hover:bg-brand-50"
+                        ? "cursor-not-allowed border-line border-b-line bg-surface-muted text-ink-muted opacity-60"
+                        : "border-brand-200 border-b-brand-300 bg-surface text-ink shadow-card hover:border-brand-500 hover:border-b-brand-600 hover:bg-brand-50 active:translate-y-[2px] active:border-b-2"
                     }`}
                   >
                     <span className="line-clamp-2 break-words">{opt.en}</span>
@@ -563,12 +594,23 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
         ) : isWatchingMyShot && activeShot ? (
           /* ATTACKER WATCHING TORPEDO IN FLIGHT */
           <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-            <div className="w-full max-w-sm space-y-4 rounded-2xl border border-brand-200 bg-brand-50/60 p-6">
+            <div className="w-full max-w-sm space-y-4 rounded-2xl border-2 border-brand-200 bg-surface/95 p-6 shadow-card backdrop-blur-sm">
+              <div className="relative mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-full border-2 border-brand-300 bg-brand-50">
+                <div className="battle-radar-sweep absolute inset-0 rounded-full" aria-hidden="true" />
+                <div
+                  className="absolute inset-2.5 rounded-full border border-dashed border-brand-400/60"
+                  aria-hidden="true"
+                />
+                <div className="relative z-10 flex h-9 w-9 items-center justify-center rounded-full bg-surface shadow-sm">
+                  <Crosshair className="h-5 w-5 text-brand-600" aria-hidden="true" />
+                </div>
+              </div>
+
               <Badge variant="brand">
                 {t("vocabBattle.arena.torpedoInFlight", "Torpedo in flight!")}
               </Badge>
               <p className="text-2xl font-black text-ink">{activeShot.ja}</p>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface">
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface-muted">
                 <div
                   className="h-full bg-brand-600 transition-none"
                   style={{ width: `${flightPct}%` }}
@@ -588,7 +630,7 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
         ) : isMyTurnToAttack && battleState.phase === "attack_select" ? (
           /* ATTACKER ARTILLERY ROOM */
           <>
-            <div className="flex items-center justify-between gap-2 border-b border-line bg-brand-50/70 px-4 py-3">
+            <div className="flex items-center justify-between gap-2 border-b border-line bg-surface/90 px-4 py-3 backdrop-blur-sm">
               <div>
                 <p className="text-xs font-bold uppercase tracking-wider text-brand-700">
                   {t("vocabBattle.arena.artilleryTitle", "Artillery Room — Fire a Torpedo!")}
@@ -615,7 +657,7 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
                     key={item.id}
                     type="button"
                     onClick={() => fireTorpedo(item.id)}
-                    className="min-h-[50px] rounded-xl border-2 border-line bg-surface px-3 py-2.5 text-center text-sm sm:text-base font-bold text-ink shadow-sm transition hover:border-brand-500 hover:bg-brand-50 active:scale-95"
+                    className="min-h-[52px] rounded-xl border-2 border-b-4 border-line border-b-brand-200 bg-surface px-3 py-2.5 text-center text-sm sm:text-base font-bold text-ink shadow-card transition-all hover:border-brand-500 hover:border-b-brand-600 hover:bg-brand-50 active:translate-y-[2px] active:border-b-2"
                   >
                     <span className="line-clamp-2 break-words">{item.ja}</span>
                   </button>
@@ -626,17 +668,31 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
         ) : (
           /* DEFENDER WAITING FOR ATTACKER TO PICK */
           <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-            <div className="w-full max-w-sm space-y-3 rounded-2xl border border-line bg-surface-muted/50 p-6">
-              <Shield className="mx-auto h-10 w-10 text-brand-600" aria-hidden="true" />
-              <h2 className="text-lg font-bold text-ink">
-                {t("vocabBattle.arena.braceForImpact", "Stand By — Defense Deck")}
-              </h2>
-              <p className="text-sm text-ink-muted">
-                {t("vocabBattle.arena.opponentChoosing", {
-                  name: enemyName,
-                  defaultValue: "{{name}} is choosing a vocabulary torpedo to fire at you.",
-                })}
-              </p>
+            <div className="w-full max-w-sm space-y-4 rounded-2xl border-2 border-brand-200/80 bg-surface/95 p-6 shadow-card backdrop-blur-sm">
+              <div className="relative mx-auto flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border-2 border-brand-200 bg-brand-50">
+                <div className="battle-radar-sweep absolute inset-0 rounded-full" aria-hidden="true" />
+                <div
+                  className="absolute inset-3 rounded-full border border-dashed border-brand-400/60"
+                  aria-hidden="true"
+                />
+                <div className="absolute inset-x-0 h-px bg-brand-300/40" aria-hidden="true" />
+                <div className="absolute inset-y-0 w-px bg-brand-300/40" aria-hidden="true" />
+                <div className="relative z-10 flex h-10 w-10 items-center justify-center rounded-full bg-surface shadow-sm">
+                  <Shield className="h-5 w-5 text-brand-600" aria-hidden="true" />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-bold text-ink">
+                  {t("vocabBattle.arena.braceForImpact", "Stand By — Defense Deck")}
+                </h2>
+                <p className="text-sm text-ink-muted">
+                  {t("vocabBattle.arena.opponentChoosing", {
+                    name: enemyName,
+                    defaultValue: "{{name}} is choosing a vocabulary torpedo to fire at you.",
+                  })}
+                </p>
+              </div>
             </div>
           </div>
         )}

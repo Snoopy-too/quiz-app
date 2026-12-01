@@ -4,6 +4,7 @@ import { getWaveHeight } from "./constants";
 
 export interface TorpedoFlightState {
   active: boolean;
+  isIncoming: boolean;
   startPos: THREE.Vector3;
   endPos: THREE.Vector3;
   currentPos: THREE.Vector3;
@@ -13,7 +14,12 @@ export interface TorpedoFlightState {
 
 export interface EffectsRig {
   group: THREE.Group;
-  launchTorpedo: (from: THREE.Vector3, to: THREE.Vector3, durationMs: number) => void;
+  launchTorpedo: (
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    durationMs: number,
+    isIncoming?: boolean,
+  ) => void;
   spawnDudInterceptor: (from: THREE.Vector3, target: THREE.Vector3) => void;
   triggerInterceptExplosion: (fromDeck: THREE.Vector3, progress: number) => void;
   triggerHullImpact: (impactPos: THREE.Vector3) => void;
@@ -21,6 +27,11 @@ export interface EffectsRig {
   update: (timeSec: number, dtSec: number) => void;
   getActiveTorpedoWorldPos: (out: THREE.Vector3) => boolean;
   dispose: () => void;
+}
+
+interface BallisticParticle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
 }
 
 interface TransientBurst {
@@ -31,6 +42,11 @@ interface TransientBurst {
   startPos?: THREE.Vector3;
   endPos?: THREE.Vector3;
   onArrive?: () => void;
+  particles?: BallisticParticle[];
+  shockwave?: THREE.Mesh;
+  geyser?: THREE.Mesh;
+  light?: THREE.PointLight;
+  trailAcc?: number;
 }
 
 export function createEffectsRig(scene: THREE.Scene): EffectsRig {
@@ -43,63 +59,124 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
 
   const bodyMat = new THREE.MeshStandardMaterial({
     color: VOCAB_BATTLE_PALETTE.torpedoBody,
-    roughness: 0.35,
-    metalness: 0.6,
+    roughness: 0.32,
+    metalness: 0.65,
     flatShading: true,
   });
   const noseMat = new THREE.MeshStandardMaterial({
     color: VOCAB_BATTLE_PALETTE.torpedoNose,
-    roughness: 0.3,
+    roughness: 0.28,
     metalness: 0.25,
     emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.torpedoNose),
-    emissiveIntensity: 0.45,
+    emissiveIntensity: 0.65,
     flatShading: true,
+  });
+  const collarMat = new THREE.MeshStandardMaterial({
+    color: VOCAB_BATTLE_PALETTE.torpedoGlow,
+    emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.torpedoGlow),
+    emissiveIntensity: 0.9,
+    roughness: 0.25,
   });
   const finMat = new THREE.MeshStandardMaterial({
     color: VOCAB_BATTLE_PALETTE.torpedoFin,
-    roughness: 0.4,
-    metalness: 0.3,
+    roughness: 0.38,
+    metalness: 0.35,
+    flatShading: true,
+  });
+  const propMat = new THREE.MeshStandardMaterial({
+    color: VOCAB_BATTLE_PALETTE.brassProp,
+    roughness: 0.3,
+    metalness: 0.78,
     flatShading: true,
   });
 
-  const torpedoBody = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 1.5, 8), bodyMat);
+  const torpedoBody = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.23, 1.55, 10), bodyMat);
   torpedoBody.rotation.x = Math.PI / 2;
   torpedoGroup.add(torpedoBody);
 
-  const torpedoNose = new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.48, 8), noseMat);
+  const warheadCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.235, 0.16, 10), collarMat);
+  warheadCollar.rotation.x = Math.PI / 2;
+  warheadCollar.position.z = 0.68;
+  torpedoGroup.add(warheadCollar);
+
+  const torpedoNose = new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.5, 10), noseMat);
   torpedoNose.rotation.x = Math.PI / 2;
-  torpedoNose.position.z = 0.98;
+  torpedoNose.position.z = 1.01;
   torpedoGroup.add(torpedoNose);
 
-  const finV = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.64, 0.35), finMat);
+  const finV = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.68, 0.36), finMat);
   finV.position.z = -0.62;
   torpedoGroup.add(finV);
 
-  const finH = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.05, 0.35), finMat);
+  const finH = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.05, 0.36), finMat);
   finH.position.z = -0.62;
   torpedoGroup.add(finH);
 
+  const propGroup = new THREE.Group();
+  propGroup.position.z = -0.84;
+  const bladeA = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.04), propMat);
+  const bladeB = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.04), propMat);
+  propGroup.add(bladeA, bladeB);
+  torpedoGroup.add(propGroup);
+
   group.add(torpedoGroup);
 
-  // Wake foam puffs trailing behind active torpedo
-  const wakeMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.splashFoam,
-    roughness: 0.9,
-    metalness: 0.0,
+  // Incoming / Outgoing Target Reticle Ring on Water Surface
+  const targetRingGroup = new THREE.Group();
+  targetRingGroup.visible = false;
+  const targetOuterMat = new THREE.MeshBasicMaterial({
+    color: VOCAB_BATTLE_PALETTE.targetRingDanger,
     transparent: true,
-    opacity: 0.78,
-    flatShading: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
   });
-  const wakePuffs: Array<{ mesh: THREE.Mesh; age: number }> = [];
-  for (let i = 0; i < 12; i++) {
-    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(0.22, 0), wakeMat);
+  const targetInnerMat = new THREE.MeshBasicMaterial({
+    color: VOCAB_BATTLE_PALETTE.targetRingDanger,
+    transparent: true,
+    opacity: 0.45,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const targetOuterRing = new THREE.Mesh(new THREE.RingGeometry(1.75, 2.05, 28), targetOuterMat);
+  targetOuterRing.rotation.x = -Math.PI / 2;
+  const targetInnerRing = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.15, 24), targetInnerMat);
+  targetInnerRing.rotation.x = -Math.PI / 2;
+  targetRingGroup.add(targetOuterRing, targetInnerRing);
+  group.add(targetRingGroup);
+
+  // Continuous 24-particle Foamy Wake Ribbon behind active Torpedo
+  const wakeGeom = new THREE.IcosahedronGeometry(0.22, 0);
+  const wakePuffs: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    age: number;
+    lateralSeed: number;
+  }> = [];
+  for (let i = 0; i < 24; i++) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: VOCAB_BATTLE_PALETTE.splashFoam,
+      roughness: 0.88,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      flatShading: true,
+    });
+    const puff = new THREE.Mesh(wakeGeom, mat);
     puff.visible = false;
     group.add(puff);
-    wakePuffs.push({ mesh: puff, age: i * 0.08 });
+    wakePuffs.push({
+      mesh: puff,
+      mat,
+      age: i / 24,
+      lateralSeed: Math.sin(i * 2.17) * 0.42,
+    });
   }
 
   const flight: TorpedoFlightState = {
     active: false,
+    isIncoming: false,
     startPos: new THREE.Vector3(),
     endPos: new THREE.Vector3(),
     currentPos: new THREE.Vector3(),
@@ -109,6 +186,23 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
 
   const bursts: TransientBurst[] = [];
 
+  const spawnSplashPuff = (pos: THREE.Vector3, scale = 0.45) => {
+    const g = new THREE.Group();
+    g.position.copy(pos);
+    const mat = new THREE.MeshStandardMaterial({
+      color: VOCAB_BATTLE_PALETTE.splashFoam,
+      roughness: 0.9,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+      flatShading: true,
+    });
+    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(scale, 0), mat);
+    g.add(puff);
+    group.add(g);
+    bursts.push({ mesh: g, age: 0, maxAge: 0.38, kind: "explosion" });
+  };
+
   const spawnExplosionAt = (pos: THREE.Vector3, scale = 1) => {
     const burstGroup = new THREE.Group();
     burstGroup.position.copy(pos);
@@ -116,34 +210,102 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
     const coreMat = new THREE.MeshStandardMaterial({
       color: VOCAB_BATTLE_PALETTE.explosionCore,
       emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.explosionCore),
-      emissiveIntensity: 0.9,
-      roughness: 0.4,
+      emissiveIntensity: 1.35,
+      roughness: 0.35,
       transparent: true,
-      opacity: 0.95,
+      opacity: 0.96,
       flatShading: true,
     });
     const outerMat = new THREE.MeshStandardMaterial({
       color: VOCAB_BATTLE_PALETTE.explosionMid,
       emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.explosionOuter),
-      emissiveIntensity: 0.55,
-      roughness: 0.6,
+      emissiveIntensity: 0.72,
+      roughness: 0.55,
+      transparent: true,
+      opacity: 0.88,
+      flatShading: true,
+    });
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: VOCAB_BATTLE_PALETTE.waterGeyser,
+      roughness: 0.75,
       transparent: true,
       opacity: 0.85,
       flatShading: true,
     });
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: VOCAB_BATTLE_PALETTE.splashFoam,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
 
-    const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.95 * scale, 1), coreMat);
+    const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.92 * scale, 1), coreMat);
     burstGroup.add(core);
 
-    for (let i = 0; i < 6; i++) {
-      const lobe = new THREE.Mesh(new THREE.IcosahedronGeometry(0.65 * scale, 0), outerMat);
-      const angle = (i / 6) * Math.PI * 2;
-      lobe.position.set(Math.cos(angle) * 0.7 * scale, 0.35 * scale, Math.sin(angle) * 0.7 * scale);
+    for (let i = 0; i < 7; i++) {
+      const lobe = new THREE.Mesh(new THREE.IcosahedronGeometry(0.58 * scale, 0), outerMat);
+      const angle = (i / 7) * Math.PI * 2;
+      lobe.position.set(
+        Math.cos(angle) * 0.75 * scale,
+        (0.25 + (i % 2) * 0.35) * scale,
+        Math.sin(angle) * 0.75 * scale,
+      );
       burstGroup.add(lobe);
     }
 
+    // Tall white water geyser column
+    const geyser = new THREE.Mesh(
+      new THREE.ConeGeometry(0.7 * scale, 3.6 * scale, 8),
+      waterMat,
+    );
+    geyser.position.y = 1.2 * scale;
+    burstGroup.add(geyser);
+
+    // Expanding surface shockwave ring
+    const shockwave = new THREE.Mesh(new THREE.RingGeometry(0.65 * scale, 1.05 * scale, 24), ringMat);
+    shockwave.rotation.x = -Math.PI / 2;
+    shockwave.position.y = -pos.y + getWaveHeight(pos.x, pos.z, 0) + 0.14;
+    burstGroup.add(shockwave);
+
+    // 10 Ballistic water & debris droplets arcing upward
+    const particles: BallisticParticle[] = [];
+    for (let i = 0; i < 10; i++) {
+      const isFire = i < 4;
+      const pMesh = new THREE.Mesh(
+        new THREE.IcosahedronGeometry((isFire ? 0.2 : 0.24) * scale, 0),
+        isFire ? outerMat : waterMat,
+      );
+      const angle = (i / 10) * Math.PI * 2 + Math.random() * 0.4;
+      const speed = (2.8 + Math.random() * 3.2) * scale;
+      pMesh.position.set(0, 0.25 * scale, 0);
+      burstGroup.add(pMesh);
+      particles.push({
+        mesh: pMesh,
+        vel: new THREE.Vector3(
+          Math.cos(angle) * speed,
+          (5.2 + Math.random() * 4.2) * scale,
+          Math.sin(angle) * speed,
+        ),
+      });
+    }
+
+    // Brief warm explosion PointLight
+    const light = new THREE.PointLight(VOCAB_BATTLE_PALETTE.explosionMid, 5.5 * scale, 16);
+    light.position.set(0, 1.2, 0);
+    burstGroup.add(light);
+
     group.add(burstGroup);
-    bursts.push({ mesh: burstGroup, age: 0, maxAge: 0.85, kind: "explosion" });
+    bursts.push({
+      mesh: burstGroup,
+      age: 0,
+      maxAge: 0.95,
+      kind: "explosion",
+      particles,
+      shockwave,
+      geyser,
+      light,
+    });
   };
 
   const spawnSplashAt = (pos: THREE.Vector3) => {
@@ -152,54 +314,94 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
 
     const splashMat = new THREE.MeshStandardMaterial({
       color: VOCAB_BATTLE_PALETTE.splashFoam,
-      roughness: 0.8,
+      roughness: 0.78,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.9,
       flatShading: true,
     });
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: VOCAB_BATTLE_PALETTE.splashFoam,
+      transparent: true,
+      opacity: 0.8,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
 
-    const plume = new THREE.Mesh(new THREE.ConeGeometry(0.55, 2.1, 7), splashMat);
-    plume.position.y = 0.8;
+    const plume = new THREE.Mesh(new THREE.ConeGeometry(0.62, 2.5, 8), splashMat);
+    plume.position.y = 0.95;
     splashGroup.add(plume);
 
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.12, 6, 14), splashMat);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.1;
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.7, 1.05, 20), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.14;
     splashGroup.add(ring);
 
+    const particles: BallisticParticle[] = [];
+    for (let i = 0; i < 6; i++) {
+      const droplet = new THREE.Mesh(new THREE.IcosahedronGeometry(0.18, 0), splashMat);
+      const angle = (i / 6) * Math.PI * 2;
+      splashGroup.add(droplet);
+      particles.push({
+        mesh: droplet,
+        vel: new THREE.Vector3(Math.cos(angle) * 2.4, 4.4 + Math.random() * 2.0, Math.sin(angle) * 2.4),
+      });
+    }
+
     group.add(splashGroup);
-    bursts.push({ mesh: splashGroup, age: 0, maxAge: 0.75, kind: "splash" });
+    bursts.push({
+      mesh: splashGroup,
+      age: 0,
+      maxAge: 0.8,
+      kind: "splash",
+      particles,
+      shockwave: ring,
+    });
   };
 
   const createCounterMissileGroup = () => {
     const g = new THREE.Group();
     const mBody = new THREE.MeshStandardMaterial({
       color: VOCAB_BATTLE_PALETTE.interceptorBody,
-      roughness: 0.3,
-      metalness: 0.5,
+      roughness: 0.28,
+      metalness: 0.55,
       emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.interceptorTrail),
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 0.4,
       flatShading: true,
     });
     const mNose = new THREE.MeshStandardMaterial({
       color: VOCAB_BATTLE_PALETTE.interceptorNose,
-      roughness: 0.3,
+      roughness: 0.25,
       emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.interceptorNose),
-      emissiveIntensity: 0.6,
+      emissiveIntensity: 0.75,
       flatShading: true,
     });
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 1.1, 8), mBody);
+    const mExhaust = new THREE.MeshBasicMaterial({
+      color: VOCAB_BATTLE_PALETTE.explosionCore,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 1.15, 8), mBody);
     body.rotation.x = Math.PI / 2;
     g.add(body);
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.35, 8), mNose);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.36, 8), mNose);
     nose.rotation.x = Math.PI / 2;
-    nose.position.z = 0.72;
+    nose.position.z = 0.74;
     g.add(nose);
+    const exhaust = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.55, 7), mExhaust);
+    exhaust.rotation.x = -Math.PI / 2;
+    exhaust.position.z = -0.82;
+    g.add(exhaust);
     return g;
   };
 
-  const launchTorpedo = (from: THREE.Vector3, to: THREE.Vector3, durationMs: number) => {
+  const launchTorpedo = (
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    durationMs: number,
+    isIncoming = false,
+  ) => {
     flight.active = true;
+    flight.isIncoming = isIncoming;
     flight.startPos.copy(from);
     flight.endPos.copy(to);
     flight.currentPos.copy(from);
@@ -209,11 +411,18 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
     torpedoGroup.visible = true;
     torpedoGroup.position.copy(from);
     torpedoGroup.lookAt(to);
+
+    const ringHex = isIncoming
+      ? VOCAB_BATTLE_PALETTE.targetRingDanger
+      : VOCAB_BATTLE_PALETTE.targetRingFriendly;
+    targetOuterMat.color.setHex(ringHex);
+    targetInnerMat.color.setHex(ringHex);
+    targetRingGroup.visible = true;
+    targetRingGroup.position.set(to.x, getWaveHeight(to.x, to.z, 0) + 0.1, to.z);
   };
 
   const spawnDudInterceptor = (from: THREE.Vector3, target: THREE.Vector3) => {
     const missile = createCounterMissileGroup();
-    // Veer off-target to the left or right into open ocean
     const sideOffset = (Math.random() < 0.5 ? -1 : 1) * (5.5 + Math.random() * 2.5);
     const mid = new THREE.Vector3()
       .lerpVectors(from, target, 0.45)
@@ -231,6 +440,7 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
       kind: "dud_missile",
       startPos: from.clone(),
       endPos: mid,
+      trailAcc: 0,
       onArrive: () => spawnSplashAt(mid),
     });
   };
@@ -243,6 +453,7 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
     );
     flight.active = false;
     torpedoGroup.visible = false;
+    targetRingGroup.visible = false;
 
     const missile = createCounterMissileGroup();
     missile.position.copy(fromDeck);
@@ -256,6 +467,7 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
       kind: "dud_missile",
       startPos: fromDeck.clone(),
       endPos: interceptPoint.clone(),
+      trailAcc: 0,
       onArrive: () => {
         spawnExplosionAt(interceptPoint, 1.3);
         spawnSplashAt(new THREE.Vector3(interceptPoint.x, 0, interceptPoint.z));
@@ -266,12 +478,14 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
   const triggerHullImpact = (impactPos: THREE.Vector3) => {
     flight.active = false;
     torpedoGroup.visible = false;
+    targetRingGroup.visible = false;
     spawnExplosionAt(impactPos, 1.65);
   };
 
   const clearTorpedo = () => {
     flight.active = false;
     torpedoGroup.visible = false;
+    targetRingGroup.visible = false;
     for (const puff of wakePuffs) {
       puff.mesh.visible = false;
     }
@@ -288,6 +502,10 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
     group.remove(mesh);
   };
 
+  const tmpDir = new THREE.Vector3();
+  const tmpSide = new THREE.Vector3();
+  const tmpAhead = new THREE.Vector3();
+
   const update = (timeSec: number, dtSec: number) => {
     if (flight.active) {
       flight.elapsedMs = Math.min(flight.durationMs, flight.elapsedMs + dtSec * 1000);
@@ -295,31 +513,42 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
 
       flight.currentPos.lerpVectors(flight.startPos, flight.endPos, t);
       const waveY = getWaveHeight(flight.currentPos.x, flight.currentPos.z, timeSec);
-      flight.currentPos.y = waveY + 0.42;
+      flight.currentPos.y = waveY + 0.44;
 
       torpedoGroup.position.copy(flight.currentPos);
-      const aheadPos = new THREE.Vector3().lerpVectors(
-        flight.startPos,
-        flight.endPos,
-        Math.min(1, t + 0.02),
-      );
-      aheadPos.y = waveY + 0.42;
-      torpedoGroup.lookAt(aheadPos);
-      torpedoGroup.rotateZ(timeSec * 8);
+      tmpAhead.lerpVectors(flight.startPos, flight.endPos, Math.min(1, t + 0.02));
+      tmpAhead.y = waveY + 0.44;
+      torpedoGroup.lookAt(tmpAhead);
+      propGroup.rotation.z = timeSec * 18;
+      collarMat.emissiveIntensity = 0.75 + Math.sin(timeSec * 12) * 0.35;
 
-      // Update wake trail behind torpedo
-      const dir = new THREE.Vector3().subVectors(flight.endPos, flight.startPos).normalize();
+      // Target ring pulsing faster as torpedo closes in
+      const endWaveY = getWaveHeight(flight.endPos.x, flight.endPos.z, timeSec);
+      targetRingGroup.position.set(flight.endPos.x, endWaveY + 0.12, flight.endPos.z);
+      const pulseSpeed = 4.5 + t * 10;
+      const pulseScale = 0.88 + Math.sin(timeSec * pulseSpeed) * 0.14;
+      targetOuterRing.scale.setScalar(pulseScale);
+      targetInnerRing.scale.setScalar(1.12 - Math.sin(timeSec * pulseSpeed) * 0.15);
+      targetOuterMat.opacity = 0.45 + t * 0.4;
+
+      // Update continuous foamy wake trail behind torpedo
+      tmpDir.subVectors(flight.endPos, flight.startPos).normalize();
+      tmpSide.set(-tmpDir.z, 0, tmpDir.x);
+
       for (let i = 0; i < wakePuffs.length; i++) {
         const p = wakePuffs[i];
-        p.age = (p.age + dtSec * 1.4) % 1;
+        p.age = (p.age + dtSec * 1.45) % 1;
         p.mesh.visible = true;
         p.mesh.position
           .copy(flight.currentPos)
-          .addScaledVector(dir, -0.9 - p.age * 3.6);
-        p.mesh.position.y = getWaveHeight(p.mesh.position.x, p.mesh.position.z, timeSec) + 0.06;
-        p.mesh.scale.setScalar(0.55 + p.age * 1.1);
+          .addScaledVector(tmpDir, -0.95 - p.age * 5.2)
+          .addScaledVector(tmpSide, p.lateralSeed * p.age);
+        p.mesh.position.y = getWaveHeight(p.mesh.position.x, p.mesh.position.z, timeSec) + 0.07;
+        p.mesh.scale.setScalar(0.5 + p.age * 1.25);
+        p.mat.opacity = Math.max(0, (1 - p.age) * 0.78);
       }
     } else {
+      targetRingGroup.visible = false;
       for (const p of wakePuffs) {
         p.mesh.visible = false;
       }
@@ -333,18 +562,50 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
 
       if (b.kind === "dud_missile" && b.startPos && b.endPos) {
         b.mesh.position.lerpVectors(b.startPos, b.endPos, ratio);
-        // Parabolic arc above water
-        b.mesh.position.y += Math.sin(ratio * Math.PI) * 1.8;
+        b.mesh.position.y += Math.sin(ratio * Math.PI) * 2.1;
+        b.trailAcc = (b.trailAcc ?? 0) + dtSec;
+        if (b.trailAcc >= 0.045) {
+          b.trailAcc = 0;
+          spawnSplashPuff(b.mesh.position, 0.24);
+        }
       } else if (b.kind === "explosion") {
-        const s = 0.5 + Math.sin(ratio * Math.PI * 0.75) * 1.9;
-        b.mesh.scale.setScalar(s);
+        if (b.particles) {
+          for (const p of b.particles) {
+            p.mesh.position.addScaledVector(p.vel, dtSec);
+            p.vel.y -= 14.5 * dtSec;
+            p.mesh.scale.setScalar(Math.max(0.1, 1 - ratio * 0.85));
+          }
+          if (b.shockwave) {
+            const sw = 1 + ratio * 3.8;
+            b.shockwave.scale.setScalar(sw);
+          }
+          if (b.geyser) {
+            const gy = Math.sin(ratio * Math.PI) * 1.6 + 0.15;
+            b.geyser.scale.set(1 + ratio * 0.5, gy, 1 + ratio * 0.5);
+          }
+          if (b.light) {
+            b.light.intensity = Math.max(0, (1 - ratio * 2.1) * 6.5);
+          }
+        } else {
+          const s = 0.55 + Math.sin(ratio * Math.PI * 0.75) * 1.45;
+          b.mesh.scale.setScalar(s);
+        }
+
         b.mesh.traverse((obj) => {
           if (obj instanceof THREE.Mesh && !Array.isArray(obj.material)) {
             obj.material.opacity = Math.max(0, 1 - ratio);
           }
         });
       } else if (b.kind === "splash") {
-        b.mesh.scale.set(1 + ratio * 0.9, Math.sin(ratio * Math.PI) * 1.35 + 0.2, 1 + ratio * 0.9);
+        if (b.particles) {
+          for (const p of b.particles) {
+            p.mesh.position.addScaledVector(p.vel, dtSec);
+            p.vel.y -= 13.0 * dtSec;
+          }
+        }
+        if (b.shockwave) {
+          b.shockwave.scale.setScalar(1 + ratio * 2.8);
+        }
         b.mesh.traverse((obj) => {
           if (obj instanceof THREE.Mesh && !Array.isArray(obj.material)) {
             obj.material.opacity = Math.max(0, 0.9 * (1 - ratio));
@@ -378,13 +639,20 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
     torpedoGroup.traverse((obj) => {
       if (obj instanceof THREE.Mesh) obj.geometry.dispose();
     });
+    targetRingGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+    });
+    targetOuterMat.dispose();
+    targetInnerMat.dispose();
     for (const p of wakePuffs) {
       p.mesh.geometry.dispose();
+      p.mat.dispose();
     }
     bodyMat.dispose();
     noseMat.dispose();
+    collarMat.dispose();
     finMat.dispose();
-    wakeMat.dispose();
+    propMat.dispose();
     scene.remove(group);
   };
 
