@@ -3,10 +3,10 @@
 // Enemy ship sits near z = -14.5 facing +Z (toward own ship).
 // Battleship length = ~9.6m, beam = ~2.6m, mast height = ~4.4m.
 
-export const OWN_SHIP_Z = 9.5;
-export const ENEMY_SHIP_Z = -14.5;
-export const OWN_SHIP_X = -2.2;
-export const ENEMY_SHIP_X = 2.2;
+export const OWN_SHIP_Z = 11.0;
+export const ENEMY_SHIP_Z = -23.5;
+export const OWN_SHIP_X = -2.8;
+export const ENEMY_SHIP_X = 2.8;
 
 export const WATER_PLANE_SIZE = 280;
 export const WATER_SEGMENTS = 128;
