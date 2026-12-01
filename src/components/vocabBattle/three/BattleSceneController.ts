@@ -129,12 +129,12 @@ export class BattleSceneController {
     const aspect = this.width / Math.max(1, this.height);
     // Heroic 3/4 naval framing showing both full hulls and ~25% sky/horizon band
     if (aspect < 1.05) {
-      this.baseCameraPos.set(-5.2, 10.2, 29.5);
-      this.baseCameraLookAt.set(0.0, 2.0, -3.5);
+      this.baseCameraPos.set(-5.6, 10.6, 31.0);
+      this.baseCameraLookAt.set(0.0, 2.0, -5.5);
       this.camera.fov = 52;
     } else {
-      this.baseCameraPos.set(-6.2, 9.2, 27.5);
-      this.baseCameraLookAt.set(0.2, 2.1, -4.0);
+      this.baseCameraPos.set(-6.6, 9.6, 29.0);
+      this.baseCameraLookAt.set(0.2, 2.1, -6.0);
       this.camera.fov = 46;
     }
     this.camera.position.copy(this.baseCameraPos);
