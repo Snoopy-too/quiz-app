@@ -28,6 +28,7 @@ import ConfirmModal from "../common/ConfirmModal";
 import StudentPerformanceTable from "./reports/StudentPerformanceTable";
 import QuizStatsCards from "./reports/QuizStatsCards";
 import QuestionAnalysis from "./reports/QuestionAnalysis";
+import VocabBattleReportsPanel from "./reports/VocabBattleReportsPanel";
 
 export default function Reports({ setView, appState, initialQuizId, onClearInitialQuizId, teacherId }) {
   const { t } = useTranslation();
@@ -131,6 +132,7 @@ export default function Reports({ setView, appState, initialQuizId, onClearIniti
     { key: "course", label: t("reports.courseQuizzes") },
     { key: "non-course", label: t("reports.nonCourseQuizzes") },
     { key: "survey", label: t("reports.surveyQuizzes", "Survey Quizzes") },
+    { key: "vocab-battle", label: t("vocabBattle.navTitle", "Vocab Battle") },
   ];
 
   return (
@@ -253,7 +255,9 @@ export default function Reports({ setView, appState, initialQuizId, onClearIniti
               </div>
             </div>
 
-            {filteredQuizzes.length === 0 ? (
+            {reportTab === "vocab-battle" ? (
+              <VocabBattleReportsPanel teacherId={teacherId || appState?.currentUser?.id} />
+            ) : filteredQuizzes.length === 0 ? (
               <EmptyState
                 icon={<BarChart3 className="h-6 w-6" aria-hidden="true" />}
                 title={t("reports.noQuizzesFound")}

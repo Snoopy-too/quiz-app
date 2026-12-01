@@ -28,6 +28,7 @@ import {
 } from "../ui";
 import ConfirmModal from "../common/ConfirmModal";
 import AlertModal from "../common/AlertModal";
+import StudentVocabBattleHistoryPanel from "../vocabBattle/StudentVocabBattleHistoryPanel";
 
 export default function StudentReport({
   setView,
@@ -512,6 +513,7 @@ export default function StudentReport({
     { key: "all", label: t("reports.allQuizzes") },
     { key: "course", label: t("reports.courseQuizzes") },
     { key: "non-course", label: t("reports.nonCourseQuizzes") },
+    { key: "vocab-battle", label: t("vocabBattle.navTitle", "Vocab Battle") },
   ];
 
   const displayedQuizzes = performanceData
@@ -563,6 +565,10 @@ export default function StudentReport({
               })}
             </div>
 
+            {activeTab === "vocab-battle" ? (
+              <StudentVocabBattleHistoryPanel studentId={studentId} />
+            ) : (
+            <>
             {/* Stats Cards */}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <Card>
@@ -702,6 +708,8 @@ export default function StudentReport({
                 </table>
               </div>
             </Card>
+            </>
+            )}
           </>
         )}
       </div>

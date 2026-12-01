@@ -74,6 +74,27 @@ describe("detectInstallEnvironment", () => {
     expect(env.isMobile).toBe(false);
   });
 
+  it("detects macOS Safari as macos-safari", () => {
+    const env = detectInstallEnvironment({
+      userAgent:
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+      maxTouchPoints: 0,
+    });
+    expect(env.platform).toBe("macos-safari");
+    expect(env.isIOS).toBe(false);
+    expect(env.isMobile).toBe(false);
+  });
+
+  it("detects macOS Chrome as desktop (not macos-safari)", () => {
+    const env = detectInstallEnvironment({
+      userAgent:
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+      maxTouchPoints: 0,
+    });
+    expect(env.platform).toBe("desktop");
+    expect(env.isMobile).toBe(false);
+  });
+
   it("marks standalone when matchMediaStandalone or navigatorStandalone is true", () => {
     expect(
       detectInstallEnvironment({ userAgent: "iPhone", matchMediaStandalone: true }).isStandalone,

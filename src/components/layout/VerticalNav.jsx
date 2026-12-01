@@ -12,6 +12,7 @@ import {
   Settings,
   Shield,
   Smartphone,
+  Swords,
   Trophy,
   Users,
   X,
@@ -117,6 +118,7 @@ export default function VerticalNav({
           label: t("nav.classGroup", "Class"),
           items: [
             { id: "manage-students", label: t("teacher.students"), icon: Users },
+            { id: "vocab-battle-manager", label: t("vocabBattle.navTitle", "Vocab Battle"), icon: Swords },
             { id: "reports", label: t("nav.reports"), icon: BarChart3 },
           ],
         },
@@ -130,6 +132,7 @@ export default function VerticalNav({
           label: null,
           items: [
             { id: "student-dashboard", label: t("nav.dashboard"), icon: LayoutDashboard },
+            { id: "vocab-battle-lobby", label: t("vocabBattle.navTitle", "Vocab Battle"), icon: Swords },
             {
               id: "assigned-quizzes",
               label: t("nav.assignments", "Assignments"),
@@ -315,7 +318,11 @@ export default function VerticalNav({
             className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/10 px-3 py-2 text-xs font-medium text-white transition-colors duration-150 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             <Smartphone size={15} aria-hidden="true" />
-            <span className="truncate">{t("pwa.navAction")}</span>
+            <span className="truncate">
+              {pwaInstall.platform === "macos-safari"
+                ? t("pwa.navActionMac")
+                : t("pwa.navAction")}
+            </span>
           </button>
         )}
 
