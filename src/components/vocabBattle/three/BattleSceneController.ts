@@ -30,12 +30,13 @@ export class BattleSceneController {
   private lastTimestamp = 0;
   private elapsedSec = 0;
   private cameraShakeTimer = 0;
+  private cameraRecoilTimer = 0;
   private width = 1;
   private height = 1;
   private disposed = false;
 
   private readonly baseCameraPos = new THREE.Vector3();
-  private readonly baseCameraLookAt = new THREE.Vector3(0, 1.2, -3.5);
+  private readonly baseCameraLookAt = new THREE.Vector3(0, 2.0, -3.5);
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
 
@@ -54,7 +55,7 @@ export class BattleSceneController {
 
     this.width = Math.max(1, options.container.clientWidth);
     this.height = Math.max(1, options.container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(46, this.width / this.height, 0.5, 240);
+    this.camera = new THREE.PerspectiveCamera(48, this.width / this.height, 0.5, 260);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -64,7 +65,7 @@ export class BattleSceneController {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(this.width, this.height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -79,7 +80,7 @@ export class BattleSceneController {
     const ownColor = this.myRole === "host" ? "teal" : "red";
     const enemyColor = this.myRole === "host" ? "red" : "teal";
 
-    this.oceanRig = createOceanAndSky(this.scene);
+    this.oceanRig = createOceanAndSky(this.scene, this.renderer);
     this.ownShip = createBattleship({
       variant: "own",
       factionColor: ownColor,
@@ -126,15 +127,15 @@ export class BattleSceneController {
 
   private updateCameraFraming() {
     const aspect = this.width / Math.max(1, this.height);
-    // Partial bird's-eye angle behind own ship, widened slightly on narrow portrait screens
+    // Heroic 3/4 naval framing showing both full hulls and ~25% sky/horizon band
     if (aspect < 1.05) {
-      this.baseCameraPos.set(0, 17.5, 31.5);
-      this.baseCameraLookAt.set(0, 0.8, -2.5);
-      this.camera.fov = 50;
+      this.baseCameraPos.set(-5.2, 10.2, 29.5);
+      this.baseCameraLookAt.set(0.0, 2.0, -3.5);
+      this.camera.fov = 52;
     } else {
-      this.baseCameraPos.set(0, 14.5, 27.5);
-      this.baseCameraLookAt.set(0, 1.0, -3.5);
-      this.camera.fov = 45;
+      this.baseCameraPos.set(-6.2, 9.2, 27.5);
+      this.baseCameraLookAt.set(0.2, 2.1, -4.0);
+      this.camera.fov = 46;
     }
     this.camera.position.copy(this.baseCameraPos);
     this.camera.lookAt(this.baseCameraLookAt);
@@ -160,6 +161,8 @@ export class BattleSceneController {
         this.ownShip.resetShip();
         this.enemyShip.resetShip();
         this.effectsRig.clearTorpedo();
+        this.cameraShakeTimer = 0;
+        this.cameraRecoilTimer = 0;
         this.syncDamage(effect.hostHp, effect.guestHp, effect.maxHp);
         break;
       }
@@ -169,7 +172,14 @@ export class BattleSceneController {
           effect.fromRole === this.myRole ? this.enemyShip : this.ownShip;
         attackerShip.getMuzzleWorldPosition(this.tmpVecA);
         targetShip.getMuzzleWorldPosition(this.tmpVecB);
-        this.effectsRig.launchTorpedo(this.tmpVecA, this.tmpVecB, effect.durationMs);
+        attackerShip.triggerFireRecoil(this.tmpVecB);
+        this.effectsRig.launchTorpedo(
+          this.tmpVecA,
+          this.tmpVecB,
+          effect.durationMs,
+          effect.fromRole !== this.myRole,
+        );
+        this.cameraRecoilTimer = 0.25;
         break;
       }
       case "dud": {
@@ -178,13 +188,16 @@ export class BattleSceneController {
           effect.defenderRole === this.myRole ? this.enemyShip : this.ownShip;
         defenderShip.getDeckInterceptOrigin(this.tmpVecA);
         attackerShip.getMuzzleWorldPosition(this.tmpVecB);
+        defenderShip.triggerFireRecoil();
         this.effectsRig.spawnDudInterceptor(this.tmpVecA, this.tmpVecB);
         break;
       }
       case "intercept": {
         const defenderShip = this.getShipByRole(effect.defenderRole);
         defenderShip.getDeckInterceptOrigin(this.tmpVecA);
+        defenderShip.triggerFireRecoil();
         this.effectsRig.triggerInterceptExplosion(this.tmpVecA, effect.progress);
+        this.cameraRecoilTimer = 0.22;
         break;
       }
       case "impact": {
@@ -192,7 +205,7 @@ export class BattleSceneController {
         defenderShip.getMuzzleWorldPosition(this.tmpVecA);
         this.effectsRig.triggerHullImpact(this.tmpVecA);
         defenderShip.triggerHitFlash();
-        this.cameraShakeTimer = 0.42;
+        this.cameraShakeTimer = 0.48;
         if (effect.sunk) {
           defenderShip.startSinking();
         }
@@ -213,18 +226,37 @@ export class BattleSceneController {
     this.enemyShip.update(this.elapsedSec, dtSec);
     this.effectsRig.update(this.elapsedSec, dtSec);
 
+    // Subtle idle ocean breathing sway
+    const swayX = Math.sin(this.elapsedSec * 0.55) * 0.16;
+    const swayY = Math.cos(this.elapsedSec * 0.72) * 0.12;
+
+    let recoilZ = 0;
+    if (this.cameraRecoilTimer > 0) {
+      this.cameraRecoilTimer = Math.max(0, this.cameraRecoilTimer - dtSec);
+      recoilZ = Math.sin((this.cameraRecoilTimer / 0.25) * Math.PI) * 0.35;
+    }
+
+    let shakeX = 0;
+    let shakeY = 0;
+    let shakeRoll = 0;
     if (this.cameraShakeTimer > 0) {
       this.cameraShakeTimer = Math.max(0, this.cameraShakeTimer - dtSec);
-      const amp = this.cameraShakeTimer * 0.9;
-      this.camera.position.set(
-        this.baseCameraPos.x + (Math.random() - 0.5) * amp,
-        this.baseCameraPos.y + (Math.random() - 0.5) * amp,
-        this.baseCameraPos.z,
-      );
-    } else {
-      this.camera.position.copy(this.baseCameraPos);
+      const decay = this.cameraShakeTimer / 0.48;
+      const amp = decay * 0.48;
+      shakeX = (Math.random() - 0.5) * amp;
+      shakeY = (Math.random() - 0.5) * amp;
+      shakeRoll = (Math.random() - 0.5) * decay * 0.028;
     }
+
+    this.camera.position.set(
+      this.baseCameraPos.x + swayX + shakeX,
+      this.baseCameraPos.y + swayY + shakeY,
+      this.baseCameraPos.z + recoilZ,
+    );
     this.camera.lookAt(this.baseCameraLookAt);
+    if (shakeRoll !== 0) {
+      this.camera.rotateZ(shakeRoll);
+    }
 
     this.renderer.render(this.scene, this.camera);
 

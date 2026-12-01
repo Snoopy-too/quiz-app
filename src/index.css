@@ -172,3 +172,43 @@ html {
   position: relative;
   z-index: 1;
 }
+
+/* Vocab Battle Naval Command Deck */
+.battle-deck-grid {
+  background-color: rgb(var(--canvas));
+  background-image:
+    radial-gradient(rgb(var(--brand-500) / 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(var(--brand-50) / 0.55), rgb(var(--canvas) / 0.9));
+  background-size: 20px 20px, 100% 100%;
+}
+
+@keyframes battleRadarSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.battle-radar-sweep {
+  background: conic-gradient(
+    from 0deg,
+    rgb(var(--brand-500) / 0.36) 0deg,
+    rgb(var(--brand-400) / 0.12) 48deg,
+    transparent 95deg,
+    transparent 360deg
+  );
+  animation: battleRadarSpin 3.2s linear infinite;
+}
+
+.battle-radar-sweep-danger {
+  background: conic-gradient(
+    from 0deg,
+    rgb(var(--danger-600) / 0.38) 0deg,
+    rgb(var(--danger-600) / 0.12) 48deg,
+    transparent 95deg,
+    transparent 360deg
+  );
+  animation: battleRadarSpin 1.8s linear infinite;
+}

@@ -82,24 +82,32 @@ export default function BattleCanvas3D({
           className="pointer-events-none absolute left-0 top-0 z-10 will-change-transform transition-opacity duration-75"
           style={{ opacity: 0 }}
         >
-          <div
-            className={`min-w-[120px] max-w-[240px] rounded-xl border-2 px-3.5 py-2 text-center shadow-pop backdrop-blur-md ${
-              isIncomingToMe
-                ? "border-danger-600 bg-surface/95 text-ink"
-                : "border-brand-400 bg-surface/95 text-ink"
-            }`}
-          >
-            <p className="truncate font-bold text-base sm:text-lg leading-tight">
-              {activeTorpedoJa}
-            </p>
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-              <div
-                className={`h-full transition-none ${
-                  isIncomingToMe ? "bg-danger-600" : "bg-brand-600"
-                }`}
-                style={{ width: `${progressPct}%` }}
-              />
+          <div className="relative flex flex-col items-center">
+            <div
+              className={`min-w-[128px] max-w-[240px] rounded-xl border-2 px-3.5 py-2 text-center shadow-pop backdrop-blur-md ${
+                isIncomingToMe
+                  ? "border-danger-600 bg-surface/95 text-ink ring-2 ring-danger-600/30"
+                  : "border-brand-400 bg-surface/95 text-ink ring-2 ring-brand-400/25"
+              }`}
+            >
+              <p className="truncate font-bold text-base sm:text-lg leading-tight">
+                {activeTorpedoJa}
+              </p>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                <div
+                  className={`h-full transition-none ${
+                    isIncomingToMe ? "bg-danger-600" : "bg-brand-600"
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
             </div>
+            {/* Pointer caret anchored toward torpedo */}
+            <div
+              className={`-mt-1 h-2.5 w-2.5 rotate-45 border-b-2 border-r-2 bg-surface ${
+                isIncomingToMe ? "border-danger-600" : "border-brand-400"
+              }`}
+            />
           </div>
         </div>
       )}
