@@ -91,11 +91,13 @@ export default function VocabBattleManager({ appState }: VocabBattleManagerProps
     }
   };
 
-  const handleSetActiveList = async (listId: string) => {
+  const handleSetActiveList = async (listId: string | null) => {
     try {
       await saveSettings({ active_vocab_list_id: listId });
       toast.success(
-        t("vocabBattle.teacher.activeListUpdated", "Active Vocab Battle list updated!"),
+        listId
+          ? t("vocabBattle.teacher.activeListUpdated", "Active Vocab Battle list updated!")
+          : t("vocabBattle.teacher.activeListCleared", "All vocabulary lists are now inactive."),
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("errors.somethingWentWrong"));
@@ -235,7 +237,7 @@ export default function VocabBattleManager({ appState }: VocabBattleManagerProps
                       }
                     >
                       <option value="">
-                        {t("vocabBattle.teacher.selectListOption", "— Choose a vocabulary list —")}
+                        {t("vocabBattle.teacher.selectListOption", "— None (all lists inactive) —")}
                       </option>
                       {myLists.map((list) => (
                         <option key={list.id} value={list.id}>
@@ -479,7 +481,16 @@ export default function VocabBattleManager({ appState }: VocabBattleManagerProps
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-                        {!isActive && (
+                        {isActive ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={savingSettings}
+                            onClick={() => handleSetActiveList(null)}
+                          >
+                            {t("vocabBattle.teacher.setInactive", "Set inactive")}
+                          </Button>
+                        ) : (
                           <Button
                             size="sm"
                             variant="primary"
