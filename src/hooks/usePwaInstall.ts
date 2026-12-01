@@ -161,7 +161,8 @@ export function usePwaInstall(): UsePwaInstallResult {
   }, []);
 
   const canNativeInstall = Boolean(deferredPrompt && !env.isStandalone);
-  const canShowInstallAction = !env.isStandalone && (env.isMobile || canNativeInstall);
+  const canShowInstallAction =
+    !env.isStandalone && (env.isMobile || env.platform === "macos-safari" || canNativeInstall);
   const shouldShowBanner = canShowInstallAction && !isDismissed;
 
   return {

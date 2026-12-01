@@ -18,6 +18,8 @@ export function InstallGuideDialog({
 }: InstallGuideDialogProps) {
   const { t } = useTranslation();
 
+  const isMacSafari = platform === "macos-safari";
+
   const steps =
     platform === "ios-safari"
       ? [
@@ -31,19 +33,25 @@ export function InstallGuideDialog({
             { icon: PlusSquare, text: t("pwa.iosOtherStep2") },
             { icon: Check, text: t("pwa.iosOtherStep3") },
           ]
-        : [
-            { icon: MoreVertical, text: t("pwa.androidStep1") },
-            { icon: PlusSquare, text: t("pwa.androidStep2") },
-            { icon: Check, text: t("pwa.androidStep3") },
-          ];
+        : isMacSafari
+          ? [
+              { icon: Share, text: t("pwa.macSafariStep1") },
+              { icon: PlusSquare, text: t("pwa.macSafariStep2") },
+              { icon: Check, text: t("pwa.macSafariStep3") },
+            ]
+          : [
+              { icon: MoreVertical, text: t("pwa.androidStep1") },
+              { icon: PlusSquare, text: t("pwa.androidStep2") },
+              { icon: Check, text: t("pwa.androidStep3") },
+            ];
 
   return (
     <Dialog
       open={open}
       onClose={onClose}
       size="sm"
-      title={t("pwa.guideTitle")}
-      description={t("pwa.guideSubtitle")}
+      title={isMacSafari ? t("pwa.macGuideTitle") : t("pwa.guideTitle")}
+      description={isMacSafari ? t("pwa.macGuideSubtitle") : t("pwa.guideSubtitle")}
       footer={
         <Button className="w-full sm:w-auto" onClick={onClose}>
           {t("pwa.gotIt")}
@@ -51,7 +59,7 @@ export function InstallGuideDialog({
       }
     >
       <div className="space-y-4">
-        {/* Visual preview of the actual icon that will appear on the student's phone */}
+        {/* Visual preview of the actual icon that will appear on the user's device */}
         <div className="flex items-center gap-3 rounded-xl border border-brand-200 bg-brand-50 p-3">
           <img
             src="/icons/icon-192.png"
@@ -60,7 +68,9 @@ export function InstallGuideDialog({
           />
           <div className="min-w-0">
             <p className="text-sm font-bold text-ink">QuizMaster</p>
-            <p className="text-xs text-ink-muted">{t("pwa.iconPreviewLabel")}</p>
+            <p className="text-xs text-ink-muted">
+              {isMacSafari ? t("pwa.macIconPreviewLabel") : t("pwa.iconPreviewLabel")}
+            </p>
           </div>
         </div>
 

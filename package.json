@@ -26,6 +26,7 @@
     "react-qr-code": "^2.2.0",
     "react-router": "^7.18.5",
     "tailwind-merge": "^3.7.0",
+    "three": "^0.187.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -34,6 +35,7 @@
     "@testing-library/react": "^16.3.1",
     "@types/react": "^18.2.15",
     "@types/react-dom": "^18.2.7",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.0.3",
     "autoprefixer": "^10.4.14",
     "axe-core": "^4.14.1",

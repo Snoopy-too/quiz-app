@@ -39,8 +39,16 @@ export function viewToPath(view: string, data?: LegacyNavData): string {
       return "/student/results";
     case "create-team":
       return "/student/team";
+    case "vocab-battle-lobby":
+      return "/student/vocab-battle";
+    case "vocab-battle-arena":
+      return typeof data === "string" && data
+        ? `/student/vocab-battle/${encodeURIComponent(data)}`
+        : "/student/vocab-battle";
     case "teacher-dashboard":
       return "/teacher";
+    case "vocab-battle-manager":
+      return "/teacher/vocab-battle";
     case "manage-quizzes":
       return "/teacher/quizzes";
     case "create-quiz":
@@ -94,7 +102,10 @@ export function pathToView(pathname: string): string {
   if (pathname.startsWith("/student/assignments/")) return "assigned-quiz-taking";
   if (pathname === "/student/results") return "student-results";
   if (pathname === "/student/team") return "create-team";
+  if (pathname === "/student/vocab-battle") return "vocab-battle-lobby";
+  if (pathname.startsWith("/student/vocab-battle/")) return "vocab-battle-arena";
   if (pathname === "/teacher") return "teacher-dashboard";
+  if (pathname === "/teacher/vocab-battle") return "vocab-battle-manager";
   if (pathname === "/teacher/quizzes") return "manage-quizzes";
   if (pathname === "/teacher/quizzes/new") return "create-quiz";
   if (/^\/teacher\/quizzes\/[^/]+\/edit/.test(pathname)) return "edit-quiz";

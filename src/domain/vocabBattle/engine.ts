@@ -1,0 +1,331 @@
+import type {
+  LiveBattleState,
+  MissedWordRecord,
+  PlayerRole,
+  VocabPair,
+} from "../../schemas/vocabBattle";
+
+export const MAX_CONSECUTIVE_SHOTS = 3;
+export const DUD_COOLDOWN_MS = 1500;
+export const LEARNING_PAUSE_MS = 2500;
+
+export function normalizeEnglish(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export function getOtherRole(role: PlayerRole): PlayerRole {
+  return role === "host" ? "guest" : "host";
+}
+
+export function shuffleArray<T>(items: readonly T[], rng: () => number = Math.random): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+/**
+ * Selects the defense choice subset for an incoming torpedo:
+ * - defenseOptionCount === 0 means show ALL pairs in the list (shuffled).
+ * - Otherwise shows min(defenseOptionCount, items.length) choices, always
+ *   including the target pair plus distinct distractors, freshly shuffled.
+ */
+export function buildDefenseOptions(
+  items: readonly VocabPair[],
+  targetPairId: string,
+  defenseOptionCount: number,
+  rng: () => number = Math.random,
+): VocabPair[] {
+  const target = items.find((item) => item.id === targetPairId);
+  if (!target) {
+    return shuffleArray(items, rng);
+  }
+
+  if (defenseOptionCount === 0 || items.length <= defenseOptionCount) {
+    return shuffleArray(items, rng);
+  }
+
+  const desiredCount = Math.max(2, Math.min(defenseOptionCount, items.length));
+  const targetNormalized = normalizeEnglish(target.en);
+  const candidates = shuffleArray(
+    items.filter((item) => item.id !== target.id),
+    rng,
+  );
+
+  const selectedDistractors: VocabPair[] = [];
+  const usedNormalized = new Set<string>([targetNormalized]);
+
+  // First pass: prefer distractors with distinct English meanings
+  for (const candidate of candidates) {
+    if (selectedDistractors.length >= desiredCount - 1) break;
+    const norm = normalizeEnglish(candidate.en);
+    if (!usedNormalized.has(norm)) {
+      usedNormalized.add(norm);
+      selectedDistractors.push(candidate);
+    }
+  }
+
+  // Second pass: if list has duplicate English words, top up remaining slots
+  if (selectedDistractors.length < desiredCount - 1) {
+    const chosenIds = new Set(selectedDistractors.map((d) => d.id));
+    for (const candidate of candidates) {
+      if (selectedDistractors.length >= desiredCount - 1) break;
+      if (!chosenIds.has(candidate.id)) {
+        chosenIds.add(candidate.id);
+        selectedDistractors.push(candidate);
+      }
+    }
+  }
+
+  return shuffleArray([target, ...selectedDistractors], rng);
+}
+
+export function createInitialBattleState(params: {
+  items: readonly VocabPair[];
+  shipHealth: number;
+  attackerRole: PlayerRole;
+}): LiveBattleState {
+  const ammoIds = params.items.map((item) => item.id);
+  return {
+    seq: 1,
+    phase: "attack_select",
+    attackerRole: params.attackerRole,
+    attackerStreak: 0,
+    turnSwitchedByStreakCap: false,
+    hostHp: params.shipHealth,
+    guestHp: params.shipHealth,
+    hostAmmoIds: [...ammoIds],
+    guestAmmoIds: [...ammoIds],
+    hostShotsFired: 0,
+    guestShotsFired: 0,
+    hostIntercepts: 0,
+    guestIntercepts: 0,
+    totalTurns: 0,
+    activeShot: null,
+    lastMissedPair: null,
+    missedWords: [],
+    winnerRole: null,
+  };
+}
+
+function restockIfEmpty(ammoIds: string[], allItems: readonly VocabPair[]): string[] {
+  return ammoIds.length > 0 ? ammoIds : allItems.map((item) => item.id);
+}
+
+export function launchTorpedo(
+  state: LiveBattleState,
+  items: readonly VocabPair[],
+  params: {
+    pairId: string;
+    shotId: string;
+    defenseOptionIds: string[];
+    travelDurationMs: number;
+  },
+): LiveBattleState {
+  if (state.phase !== "attack_select") {
+    return state;
+  }
+
+  const pair = items.find((item) => item.id === params.pairId);
+  if (!pair) {
+    return state;
+  }
+
+  const currentAmmo = state.attackerRole === "host" ? state.hostAmmoIds : state.guestAmmoIds;
+  if (!currentAmmo.includes(params.pairId)) {
+    return state;
+  }
+
+  const remainingAmmo = currentAmmo.filter((id) => id !== params.pairId);
+
+  return {
+    ...state,
+    seq: state.seq + 1,
+    phase: "torpedo_in_flight",
+    turnSwitchedByStreakCap: false,
+    lastMissedPair: null,
+    hostAmmoIds: state.attackerRole === "host" ? remainingAmmo : state.hostAmmoIds,
+    guestAmmoIds: state.attackerRole === "guest" ? remainingAmmo : state.guestAmmoIds,
+    hostShotsFired: state.attackerRole === "host" ? state.hostShotsFired + 1 : state.hostShotsFired,
+    guestShotsFired:
+      state.attackerRole === "guest" ? state.guestShotsFired + 1 : state.guestShotsFired,
+    activeShot: {
+      shotId: params.shotId,
+      pairId: pair.id,
+      ja: pair.ja,
+      en: pair.en,
+      defenseOptionIds: params.defenseOptionIds,
+      travelDurationMs: params.travelDurationMs,
+      dudAttempts: 0,
+      dudCooldownUntilMs: 0,
+    },
+  };
+}
+
+export function evaluateDefenseTap(
+  state: LiveBattleState,
+  items: readonly VocabPair[],
+  tappedPairId: string,
+  nowMs: number,
+): "intercept" | "dud" | "ignored" {
+  if (state.phase !== "torpedo_in_flight" || !state.activeShot) {
+    return "ignored";
+  }
+  if (nowMs < state.activeShot.dudCooldownUntilMs) {
+    return "ignored";
+  }
+
+  if (tappedPairId === state.activeShot.pairId) {
+    return "intercept";
+  }
+
+  const tappedItem = items.find((item) => item.id === tappedPairId);
+  if (!tappedItem) {
+    return "ignored";
+  }
+
+  // Allow matching synonyms that share the same English text
+  if (normalizeEnglish(tappedItem.en) === normalizeEnglish(state.activeShot.en)) {
+    return "intercept";
+  }
+
+  return "dud";
+}
+
+export function applyDudTap(
+  state: LiveBattleState,
+  params: { cooldownMs: number; nowMs: number },
+): LiveBattleState {
+  if (state.phase !== "torpedo_in_flight" || !state.activeShot) {
+    return state;
+  }
+
+  return {
+    ...state,
+    seq: state.seq + 1,
+    activeShot: {
+      ...state.activeShot,
+      dudAttempts: state.activeShot.dudAttempts + 1,
+      dudCooldownUntilMs: params.nowMs + params.cooldownMs,
+    },
+  };
+}
+
+export function applyInterceptSuccess(
+  state: LiveBattleState,
+  items: readonly VocabPair[],
+): LiveBattleState {
+  if (state.phase !== "torpedo_in_flight" || !state.activeShot) {
+    return state;
+  }
+
+  const defenderRole = getOtherRole(state.attackerRole);
+  const nextHostAmmo =
+    defenderRole === "host" ? restockIfEmpty(state.hostAmmoIds, items) : state.hostAmmoIds;
+  const nextGuestAmmo =
+    defenderRole === "guest" ? restockIfEmpty(state.guestAmmoIds, items) : state.guestAmmoIds;
+
+  return {
+    ...state,
+    seq: state.seq + 1,
+    phase: "attack_select",
+    attackerRole: defenderRole,
+    attackerStreak: 0,
+    turnSwitchedByStreakCap: false,
+    hostAmmoIds: nextHostAmmo,
+    guestAmmoIds: nextGuestAmmo,
+    hostIntercepts: defenderRole === "host" ? state.hostIntercepts + 1 : state.hostIntercepts,
+    guestIntercepts: defenderRole === "guest" ? state.guestIntercepts + 1 : state.guestIntercepts,
+    totalTurns: state.totalTurns + 1,
+    activeShot: null,
+    lastMissedPair: null,
+  };
+}
+
+export function applyTorpedoImpact(
+  state: LiveBattleState,
+  items: readonly VocabPair[],
+  overrideDudAttempts?: number,
+): LiveBattleState {
+  if (state.phase !== "torpedo_in_flight" || !state.activeShot) {
+    return state;
+  }
+
+  const attackerRole = state.attackerRole;
+  const defenderRole = getOtherRole(attackerRole);
+  const nextHostHp = defenderRole === "host" ? Math.max(0, state.hostHp - 1) : state.hostHp;
+  const nextGuestHp = defenderRole === "guest" ? Math.max(0, state.guestHp - 1) : state.guestHp;
+  const defenderSunk = defenderRole === "host" ? nextHostHp <= 0 : nextGuestHp <= 0;
+
+  const missedRecord: MissedWordRecord = {
+    pairId: state.activeShot.pairId,
+    ja: state.activeShot.ja,
+    en: state.activeShot.en,
+    defenderRole,
+    attackerRole,
+    dudAttempts: overrideDudAttempts ?? state.activeShot.dudAttempts,
+  };
+
+  const nextMissedWords = [...state.missedWords, missedRecord];
+
+  if (defenderSunk) {
+    return {
+      ...state,
+      seq: state.seq + 1,
+      phase: "finished",
+      hostHp: nextHostHp,
+      guestHp: nextGuestHp,
+      totalTurns: state.totalTurns + 1,
+      activeShot: null,
+      lastMissedPair: missedRecord,
+      missedWords: nextMissedWords,
+      winnerRole: attackerRole,
+      turnSwitchedByStreakCap: false,
+    };
+  }
+
+  const nextStreak = state.attackerStreak + 1;
+  const reachedCap = nextStreak >= MAX_CONSECUTIVE_SHOTS;
+  const nextAttackerRole = reachedCap ? defenderRole : attackerRole;
+  const finalStreak = reachedCap ? 0 : nextStreak;
+
+  const nextHostAmmo =
+    nextAttackerRole === "host" ? restockIfEmpty(state.hostAmmoIds, items) : state.hostAmmoIds;
+  const nextGuestAmmo =
+    nextAttackerRole === "guest" ? restockIfEmpty(state.guestAmmoIds, items) : state.guestAmmoIds;
+
+  return {
+    ...state,
+    seq: state.seq + 1,
+    phase: "learning_pause",
+    attackerRole: nextAttackerRole,
+    attackerStreak: finalStreak,
+    turnSwitchedByStreakCap: reachedCap,
+    hostHp: nextHostHp,
+    guestHp: nextGuestHp,
+    hostAmmoIds: nextHostAmmo,
+    guestAmmoIds: nextGuestAmmo,
+    totalTurns: state.totalTurns + 1,
+    activeShot: null,
+    lastMissedPair: missedRecord,
+    missedWords: nextMissedWords,
+  };
+}
+
+export function finishLearningPause(state: LiveBattleState): LiveBattleState {
+  if (state.phase !== "learning_pause") {
+    return state;
+  }
+
+  return {
+    ...state,
+    seq: state.seq + 1,
+    phase: "attack_select",
+    lastMissedPair: null,
+    turnSwitchedByStreakCap: false,
+  };
+}

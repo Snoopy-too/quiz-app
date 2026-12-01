@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { supabase } from "../../supabaseClient";
 import { Trophy, TrendingUp, Target, Calendar, Award, ArrowLeft, BarChart3, X, CheckCircle, XCircle, Clock, FileText, ChevronRight, ChevronDown } from "lucide-react";
+import StudentVocabBattleHistoryPanel from "../vocabBattle/StudentVocabBattleHistoryPanel";
 
 export default function StudentResults({ appState, onBack }) {
   const { t } = useTranslation();
@@ -409,9 +410,22 @@ export default function StudentResults({ appState, onBack }) {
             >
               {t("reports.nonCourseQuizzes")}
             </button>
+            <button
+              onClick={() => setActiveTab('vocab-battle')}
+              className={`px-4 py-2 rounded-lg font-medium transition-colors ${activeTab === 'vocab-battle'
+                ? 'bg-blue-600 text-white'
+                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}
+            >
+              {t("vocabBattle.navTitle", "Vocab Battle")}
+            </button>
           </div>
         </div>
 
+        {activeTab === 'vocab-battle' ? (
+          <StudentVocabBattleHistoryPanel studentId={appState.currentUser?.id} />
+        ) : (
+        <>
         {/* Stats Cards - display based on active tab */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 mb-4 md:mb-6">
           {/* Total Quizzes */}
@@ -663,6 +677,8 @@ export default function StudentResults({ appState, onBack }) {
                   : "Keep learning and improving! You're on the right track!"}
             </p>
           </div>
+        )}
+        </>
         )}
       </div>
 

@@ -7,6 +7,7 @@ import {
   ClipboardList,
   RefreshCw,
   ShieldAlert,
+  Swords,
   Trophy,
   UserPlus,
   Users,
@@ -432,6 +433,41 @@ export default function StudentDashboard({
                     </button>
                   </div>
                 </div>
+              </CardBody>
+            </Card>
+
+            {/* Vocab Battle Pair-Work Duel Card */}
+            <Card className="border-brand-200 bg-surface">
+              <CardBody className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3.5">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
+                    <Swords className="h-6 w-6" aria-hidden="true" />
+                  </span>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-base font-bold text-ink">
+                        {t("vocabBattle.navTitle", "Vocab Battle")}
+                      </h2>
+                      <Badge variant="brand">
+                        {t("vocabBattle.dashboardBadge", "Pair Work 3D")}
+                      </Badge>
+                    </div>
+                    <p className="mt-0.5 text-sm text-ink-muted">
+                      {t(
+                        "vocabBattle.dashboardDesc",
+                        "Play a head-to-head 3D battleship duel with a partner to practice your class vocabulary list.",
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  size="lg"
+                  className="shrink-0"
+                  onClick={() => setView("vocab-battle-lobby")}
+                >
+                  <Swords className="h-4 w-4" aria-hidden="true" />
+                  {t("vocabBattle.dashboardCta", "Play Vocab Battle")}
+                </Button>
               </CardBody>
             </Card>
 

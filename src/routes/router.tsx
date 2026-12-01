@@ -51,6 +51,9 @@ const CreateTeam = lazyWithRetry(() => import("../components/students/CreateTeam
 
 const Settings = lazyWithRetry(() => import("../components/settings/Settings"));
 const UiGallery = lazyWithRetry(() => import("./dev/UiGallery"));
+const VocabBattleManager = lazyWithRetry(() => import("../components/teachers/VocabBattleManager"));
+const VocabBattleLobby = lazyWithRetry(() => import("../components/vocabBattle/VocabBattleLobby"));
+const VocabBattleArena = lazyWithRetry(() => import("../components/vocabBattle/VocabBattleArena"));
 
 function RouteFallback() {
   return (
@@ -467,6 +470,27 @@ function SettingsRoute() {
   return <Settings setView={setView} appState={appState} setAppState={setAppState} />;
 }
 
+function VocabBattleManagerRoute() {
+  const { appState } = useAppAuth();
+  return <VocabBattleManager appState={appState} />;
+}
+
+function VocabBattleLobbyRoute() {
+  const { appState } = useAppAuth();
+  return <VocabBattleLobby appState={appState} />;
+}
+
+function VocabBattleArenaRoute() {
+  const { appState } = useAppAuth();
+  return (
+    <ErrorBoundary>
+      <LazyWrap>
+        <VocabBattleArena appState={appState} />
+      </LazyWrap>
+    </ErrorBoundary>
+  );
+}
+
 export function createAppRouter(RootComponent: React.ComponentType) {
   const devRoutes = import.meta.env.DEV
     ? [
@@ -546,6 +570,14 @@ export function createAppRouter(RootComponent: React.ComponentType) {
           ),
         },
         {
+          path: "student/vocab-battle/:matchId",
+          element: (
+            <RequireRole roles={["student"]}>
+              <VocabBattleArenaRoute />
+            </RequireRole>
+          ),
+        },
+        {
           path: "student/assignments/:assignmentId",
           element: (
             <RequireRole roles={["student"]}>
@@ -617,10 +649,26 @@ export function createAppRouter(RootComponent: React.ComponentType) {
               ),
             },
             {
+              path: "student/vocab-battle",
+              element: (
+                <RequireRole roles={["student"]}>
+                  <VocabBattleLobbyRoute />
+                </RequireRole>
+              ),
+            },
+            {
               path: "teacher",
               element: (
                 <RequireRole roles={["teacher"]}>
                   <TeacherDashboardRoute />
+                </RequireRole>
+              ),
+            },
+            {
+              path: "teacher/vocab-battle",
+              element: (
+                <RequireRole roles={["teacher"]}>
+                  <VocabBattleManagerRoute />
                 </RequireRole>
               ),
             },

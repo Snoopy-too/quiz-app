@@ -23,6 +23,7 @@ export type Database = {
           name: string
           xp_reward: number | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           description?: string | null
@@ -52,6 +53,7 @@ export type Database = {
           selected_option_index: number | null
           time_taken: number | null
         }
+        ComputedFields: never
         Insert: {
           answered_at?: string | null
           assignment_id: string
@@ -99,6 +101,7 @@ export type Database = {
           score: number | null
           student_id: string
         }
+        ComputedFields: never
         Insert: {
           assignment_id: string
           attempt_number?: number | null
@@ -147,6 +150,7 @@ export type Database = {
           teacher_id: string
           title: string
         }
+        ComputedFields: never
         Insert: {
           allow_multiple_attempts?: boolean | null
           created_at?: string | null
@@ -195,6 +199,7 @@ export type Database = {
           id: string
           name: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           created_by?: string | null
@@ -224,6 +229,7 @@ export type Database = {
           id: string
           quiz_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           folder_id: string
@@ -262,6 +268,7 @@ export type Database = {
           parent_folder_id: string | null
           teacher_id: string
         }
+        ComputedFields: never
         Insert: {
           color?: string | null
           created_at?: string | null
@@ -301,6 +308,7 @@ export type Database = {
           id: number
           noun: string
         }
+        ComputedFields: never
         Insert: {
           adjective: string
           id?: number
@@ -322,6 +330,7 @@ export type Database = {
           team: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -370,6 +379,7 @@ export type Database = {
           time_limit: number | null
           video_url: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           gif_url?: string | null
@@ -420,6 +430,7 @@ export type Database = {
           session_id: string
           time_taken: number | null
         }
+        ComputedFields: never
         Insert: {
           answered_at?: string | null
           id?: string
@@ -479,6 +490,7 @@ export type Database = {
           time_taken: number | null
           total_questions: number | null
         }
+        ComputedFields: never
         Insert: {
           assigned_at?: string | null
           completed_at?: string | null
@@ -553,6 +565,7 @@ export type Database = {
           parent_folder_id: string | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           color?: string | null
           created_at?: string | null
@@ -610,6 +623,7 @@ export type Database = {
           total_questions: number | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           answers?: Json | null
           completed?: boolean | null
@@ -670,6 +684,7 @@ export type Database = {
           team_size: number | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           allow_shared_device?: boolean | null
           bomb_exploded?: boolean | null
@@ -740,6 +755,7 @@ export type Database = {
           shared_by: string
           shared_with: string
         }
+        ComputedFields: never
         Insert: {
           can_edit?: boolean | null
           created_at?: string | null
@@ -802,6 +818,7 @@ export type Database = {
           title: string | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           background_image_url?: string | null
           category_id?: string | null
@@ -895,6 +912,7 @@ export type Database = {
           id: string
           name: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -922,6 +940,7 @@ export type Database = {
           team_name: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           current_streak?: number | null
           id?: string
@@ -985,6 +1004,7 @@ export type Database = {
           started: boolean | null
           teacher_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           current_question?: number | null
@@ -1022,6 +1042,55 @@ export type Database = {
           },
         ]
       }
+      teacher_battle_settings: {
+        Row: {
+          active_vocab_list_id: string | null
+          defense_option_count: number
+          game_mode: string
+          mode_options: NonNullable<Json>
+          ship_health: number
+          teacher_id: string
+          torpedo_travel_seconds: number
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          active_vocab_list_id?: string | null
+          defense_option_count?: number
+          game_mode?: string
+          mode_options?: NonNullable<Json>
+          ship_health?: number
+          teacher_id: string
+          torpedo_travel_seconds?: number
+          updated_at?: string
+        }
+        Update: {
+          active_vocab_list_id?: string | null
+          defense_option_count?: number
+          game_mode?: string
+          mode_options?: NonNullable<Json>
+          ship_health?: number
+          teacher_id?: string
+          torpedo_travel_seconds?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "teacher_battle_settings_active_vocab_list_id_fkey"
+            columns: ["active_vocab_list_id"]
+            isOneToOne: false
+            referencedRelation: "vocab_lists"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "teacher_battle_settings_teacher_id_fkey"
+            columns: ["teacher_id"]
+            isOneToOne: true
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       team_members: {
         Row: {
           created_at: string | null
@@ -1031,6 +1100,7 @@ export type Database = {
           student_id: string | null
           team_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -1085,6 +1155,7 @@ export type Database = {
           team_code: string | null
           team_name: string | null
         }
+        ComputedFields: never
         Insert: {
           color?: string | null
           created_at?: string | null
@@ -1147,6 +1218,7 @@ export type Database = {
           secondary_color: string
           text_color: string | null
         }
+        ComputedFields: never
         Insert: {
           background_image_url?: string | null
           created_at?: string | null
@@ -1178,6 +1250,7 @@ export type Database = {
           id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           achievement_id: string
           earned_at?: string | null
@@ -1228,6 +1301,7 @@ export type Database = {
           total_xp: number | null
           verified: boolean | null
         }
+        ComputedFields: never
         Insert: {
           approved?: boolean | null
           avatar_url?: string | null
@@ -1285,6 +1359,288 @@ export type Database = {
           },
         ]
       }
+      vocab_battle_matches: {
+        Row: {
+          completed_at: string | null
+          created_at: string
+          game_mode: string
+          guest_hp_remaining: number | null
+          guest_id: string | null
+          guest_intercepts: number
+          guest_name: string | null
+          guest_shots_fired: number
+          host_hp_remaining: number | null
+          host_id: string
+          host_intercepts: number
+          host_name: string
+          host_shots_fired: number
+          id: string
+          live_state: Json | null
+          pin: string
+          rematch_of_id: string | null
+          school_id: string | null
+          settings_snapshot: NonNullable<Json>
+          started_at: string | null
+          status: string
+          teacher_id: string
+          total_turns: number
+          vocab_list_id: string | null
+          vocab_list_title: string
+          winner_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          completed_at?: string | null
+          created_at?: string
+          game_mode?: string
+          guest_hp_remaining?: number | null
+          guest_id?: string | null
+          guest_intercepts?: number
+          guest_name?: string | null
+          guest_shots_fired?: number
+          host_hp_remaining?: number | null
+          host_id: string
+          host_intercepts?: number
+          host_name?: string
+          host_shots_fired?: number
+          id?: string
+          live_state?: Json | null
+          pin: string
+          rematch_of_id?: string | null
+          school_id?: string | null
+          settings_snapshot: NonNullable<Json>
+          started_at?: string | null
+          status?: string
+          teacher_id: string
+          total_turns?: number
+          vocab_list_id?: string | null
+          vocab_list_title: string
+          winner_id?: string | null
+        }
+        Update: {
+          completed_at?: string | null
+          created_at?: string
+          game_mode?: string
+          guest_hp_remaining?: number | null
+          guest_id?: string | null
+          guest_intercepts?: number
+          guest_name?: string | null
+          guest_shots_fired?: number
+          host_hp_remaining?: number | null
+          host_id?: string
+          host_intercepts?: number
+          host_name?: string
+          host_shots_fired?: number
+          id?: string
+          live_state?: Json | null
+          pin?: string
+          rematch_of_id?: string | null
+          school_id?: string | null
+          settings_snapshot?: NonNullable<Json>
+          started_at?: string | null
+          status?: string
+          teacher_id?: string
+          total_turns?: number
+          vocab_list_id?: string | null
+          vocab_list_title?: string
+          winner_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "vocab_battle_matches_guest_id_fkey"
+            columns: ["guest_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_matches_host_id_fkey"
+            columns: ["host_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_matches_rematch_of_id_fkey"
+            columns: ["rematch_of_id"]
+            isOneToOne: false
+            referencedRelation: "vocab_battle_matches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_matches_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_matches_teacher_id_fkey"
+            columns: ["teacher_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_matches_vocab_list_id_fkey"
+            columns: ["vocab_list_id"]
+            isOneToOne: false
+            referencedRelation: "vocab_lists"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_matches_winner_id_fkey"
+            columns: ["winner_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      vocab_battle_missed_words: {
+        Row: {
+          attacker_id: string
+          created_at: string
+          defender_id: string
+          dud_attempts: number
+          en_text: string
+          id: string
+          ja_text: string
+          match_id: string
+          pair_id: string
+          teacher_id: string
+          vocab_list_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          attacker_id: string
+          created_at?: string
+          defender_id: string
+          dud_attempts?: number
+          en_text: string
+          id?: string
+          ja_text: string
+          match_id: string
+          pair_id: string
+          teacher_id: string
+          vocab_list_id?: string | null
+        }
+        Update: {
+          attacker_id?: string
+          created_at?: string
+          defender_id?: string
+          dud_attempts?: number
+          en_text?: string
+          id?: string
+          ja_text?: string
+          match_id?: string
+          pair_id?: string
+          teacher_id?: string
+          vocab_list_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "vocab_battle_missed_words_attacker_id_fkey"
+            columns: ["attacker_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_missed_words_defender_id_fkey"
+            columns: ["defender_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_missed_words_match_id_fkey"
+            columns: ["match_id"]
+            isOneToOne: false
+            referencedRelation: "vocab_battle_matches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_missed_words_teacher_id_fkey"
+            columns: ["teacher_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_battle_missed_words_vocab_list_id_fkey"
+            columns: ["vocab_list_id"]
+            isOneToOne: false
+            referencedRelation: "vocab_lists"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      vocab_lists: {
+        Row: {
+          created_at: string
+          created_by: string
+          description: string | null
+          id: string
+          is_shared_school: boolean
+          item_count: number | null
+          items: NonNullable<Json>
+          school_id: string | null
+          source_list_id: string | null
+          title: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by: string
+          description?: string | null
+          id?: string
+          is_shared_school?: boolean
+          item_count?: never
+          items: NonNullable<Json>
+          school_id?: string | null
+          source_list_id?: string | null
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string
+          description?: string | null
+          id?: string
+          is_shared_school?: boolean
+          item_count?: never
+          items?: NonNullable<Json>
+          school_id?: string | null
+          source_list_id?: string | null
+          title?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "vocab_lists_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_lists_school_id_fkey"
+            columns: ["school_id"]
+            isOneToOne: false
+            referencedRelation: "schools"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "vocab_lists_source_list_id_fkey"
+            columns: ["source_list_id"]
+            isOneToOne: false
+            referencedRelation: "vocab_lists"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       folder_tree_with_counts: {
@@ -1301,6 +1657,7 @@ export type Database = {
           subfolder_count: number | null
           updated_at: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "quiz_folders_created_by_fkey"
@@ -1327,14 +1684,150 @@ export type Database = {
       }
     }
     Functions: {
+      build_initial_battle_live_state: {
+        Args: { p_attacker_role: string; p_items: Json; p_ship_health: number }
+        Returns: Json
+      }
       calculate_streak_bonus: { Args: { streak: number }; Returns: number }
-      check_expired_assignments: { Args: never; Returns: undefined }
+      check_expired_assignments: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      complete_vocab_battle_match: {
+        Args: {
+          p_guest_hp: number
+          p_guest_intercepts: number
+          p_guest_shots: number
+          p_host_hp: number
+          p_host_intercepts: number
+          p_host_shots: number
+          p_match_id: string
+          p_missed_words?: Json
+          p_total_turns: number
+          p_winner_id: string
+        }
+        Returns: {
+          completed_at: string | null
+          created_at: string
+          game_mode: string
+          guest_hp_remaining: number | null
+          guest_id: string | null
+          guest_intercepts: number
+          guest_name: string | null
+          guest_shots_fired: number
+          host_hp_remaining: number | null
+          host_id: string
+          host_intercepts: number
+          host_name: string
+          host_shots_fired: number
+          id: string
+          live_state: Json | null
+          pin: string
+          rematch_of_id: string | null
+          school_id: string | null
+          settings_snapshot: NonNullable<Json>
+          started_at: string | null
+          status: string
+          teacher_id: string
+          total_turns: number
+          vocab_list_id: string | null
+          vocab_list_title: string
+          winner_id: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "vocab_battle_matches"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      create_vocab_battle_match: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          completed_at: string | null
+          created_at: string
+          game_mode: string
+          guest_hp_remaining: number | null
+          guest_id: string | null
+          guest_intercepts: number
+          guest_name: string | null
+          guest_shots_fired: number
+          host_hp_remaining: number | null
+          host_id: string
+          host_intercepts: number
+          host_name: string
+          host_shots_fired: number
+          id: string
+          live_state: Json | null
+          pin: string
+          rematch_of_id: string | null
+          school_id: string | null
+          settings_snapshot: NonNullable<Json>
+          started_at: string | null
+          status: string
+          teacher_id: string
+          total_turns: number
+          vocab_list_id: string | null
+          vocab_list_title: string
+          winner_id: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "vocab_battle_matches"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
+      create_vocab_battle_rematch: {
+        Args: { p_previous_match_id: string }
+        Returns: {
+          completed_at: string | null
+          created_at: string
+          game_mode: string
+          guest_hp_remaining: number | null
+          guest_id: string | null
+          guest_intercepts: number
+          guest_name: string | null
+          guest_shots_fired: number
+          host_hp_remaining: number | null
+          host_id: string
+          host_intercepts: number
+          host_name: string
+          host_shots_fired: number
+          id: string
+          live_state: Json | null
+          pin: string
+          rematch_of_id: string | null
+          school_id: string | null
+          settings_snapshot: NonNullable<Json>
+          started_at: string | null
+          status: string
+          teacher_id: string
+          total_turns: number
+          vocab_list_id: string | null
+          vocab_list_title: string
+          winner_id: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "vocab_battle_matches"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       delete_student_account: {
         Args: { target_user_id: string }
         Returns: undefined
       }
-      generate_teacher_code: { Args: never; Returns: string }
-      get_my_role: { Args: never; Returns: string }
+      generate_teacher_code: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      generate_vocab_battle_pin: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      get_my_role: { Args: Record<PropertyKey, never>; Returns: string }
       get_pending_assignment_count: {
         Args: { p_student_id: string }
         Returns: number
@@ -1343,7 +1836,44 @@ export type Database = {
         Args: { p_delta: number; p_participant_id: string }
         Returns: number
       }
-      is_superadmin: { Args: never; Returns: boolean }
+      is_superadmin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      join_vocab_battle_match: {
+        Args: { p_pin: string }
+        Returns: {
+          completed_at: string | null
+          created_at: string
+          game_mode: string
+          guest_hp_remaining: number | null
+          guest_id: string | null
+          guest_intercepts: number
+          guest_name: string | null
+          guest_shots_fired: number
+          host_hp_remaining: number | null
+          host_id: string
+          host_intercepts: number
+          host_name: string
+          host_shots_fired: number
+          id: string
+          live_state: Json | null
+          pin: string
+          rematch_of_id: string | null
+          school_id: string | null
+          settings_snapshot: NonNullable<Json>
+          started_at: string | null
+          status: string
+          teacher_id: string
+          total_turns: number
+          vocab_list_id: string | null
+          vocab_list_title: string
+          winner_id: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "vocab_battle_matches"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       update_student_account: {
         Args: {
           new_name: string

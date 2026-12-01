@@ -3,7 +3,7 @@ import { z } from "zod";
 export const PWA_DISMISS_STORAGE_KEY = "quizapp_pwa_install_dismissed";
 export const PWA_DISMISS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
-export type InstallPlatform = "ios-safari" | "ios-other" | "android" | "desktop";
+export type InstallPlatform = "ios-safari" | "ios-other" | "android" | "macos-safari" | "desktop";
 
 export interface InstallEnvironmentInput {
   userAgent: string;
@@ -29,6 +29,7 @@ const IN_APP_BROWSER_RE =
   /Line\/|Instagram|FBAN|FBAV|FB_IAB|MicroMessenger|KAKAOTALK|BytedanceWebview|Musical_ly|Twitter/i;
 
 const IOS_NON_SAFARI_RE = /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i;
+const DESKTOP_NON_SAFARI_RE = /Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS|Brave/i;
 
 export function detectInstallEnvironment(input: InstallEnvironmentInput): InstallEnvironment {
   const ua = input.userAgent || "";
@@ -39,6 +40,12 @@ export function detectInstallEnvironment(input: InstallEnvironmentInput): Instal
     /iPad|iPhone|iPod/i.test(ua) ||
     (/Macintosh/i.test(ua) && (input.maxTouchPoints ?? 0) > 1);
   const isAndroid = /Android/i.test(ua);
+  const isMacSafari =
+    !isIOS &&
+    /Macintosh/i.test(ua) &&
+    /Safari/i.test(ua) &&
+    !DESKTOP_NON_SAFARI_RE.test(ua) &&
+    !isInAppBrowser;
 
   let platform: InstallPlatform;
   if (isIOS) {
@@ -46,6 +53,8 @@ export function detectInstallEnvironment(input: InstallEnvironmentInput): Instal
     platform = isSafari ? "ios-safari" : "ios-other";
   } else if (isAndroid) {
     platform = "android";
+  } else if (isMacSafari) {
+    platform = "macos-safari";
   } else {
     platform = "desktop";
   }
