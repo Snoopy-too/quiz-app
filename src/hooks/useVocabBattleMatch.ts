@@ -266,6 +266,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
             guestShotsFired: fetched.guest_shots_fired,
             hostIntercepts: fetched.host_intercepts,
             guestIntercepts: fetched.guest_intercepts,
+            hostDuds: fetched.host_duds,
+            guestDuds: fetched.guest_duds,
             totalTurns: fetched.total_turns,
             activeShot: null,
             winnerRole: derivedWinnerRole,
@@ -518,7 +520,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
           0.95,
           Math.max(0.08, event.elapsedMs / curState.activeShot.travelDurationMs),
         );
-        const next = applyInterceptSuccess(curState);
+        const next = applyInterceptSuccess(curState, event.dudAttempts);
         updateBattleState(next);
         emitSceneEffect({
           kind: "intercept",
@@ -733,6 +735,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         shotId: shot.shotId,
         pairId: shot.pairId,
         elapsedMs,
+        dudAttempts: shot.dudAttempts,
       });
 
       if (next.phase === "finished") {

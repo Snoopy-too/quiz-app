@@ -273,6 +273,9 @@ export default function VocabBattleReportsPanel({ teacherId }: VocabBattleReport
                     {t("vocabBattle.reports.interceptsCol", "Intercepts")}
                   </th>
                   <th className="px-4 py-2.5 text-right">
+                    {t("vocabBattle.reports.dudsCol", "Dud taps")}
+                  </th>
+                  <th className="px-4 py-2.5 text-right">
                     {t("vocabBattle.reports.missesCol", "Misses")}
                   </th>
                 </tr>
@@ -286,6 +289,7 @@ export default function VocabBattleReportsPanel({ teacherId }: VocabBattleReport
                       {st.wins}
                     </td>
                     <td className="px-4 py-2.5 text-right text-ink-muted">{st.intercepts}</td>
+                    <td className="px-4 py-2.5 text-right text-warning-500">{st.duds}</td>
                     <td className="px-4 py-2.5 text-right text-danger-600">{st.missedCount}</td>
                   </tr>
                 ))}

@@ -53,11 +53,14 @@ describe("vocabBattle engine", () => {
   });
 
   describe("finite artillery and end-of-deck resolution", () => {
-    it("resolves ammo-depleted winners by HP, then intercepts, then Draw", () => {
+    it("resolves ammo-depleted winners by HP, then fewest duds, then intercepts, then Draw", () => {
+      // 1. Higher HP wins regardless of duds or intercepts
       expect(
         resolveAmmoDepletedWinner({
           hostHp: 4,
           guestHp: 2,
+          hostDuds: 10,
+          guestDuds: 0,
           hostIntercepts: 10,
           guestIntercepts: 20,
         }),
@@ -67,15 +70,43 @@ describe("vocabBattle engine", () => {
         resolveAmmoDepletedWinner({
           hostHp: 2,
           guestHp: 5,
+          hostDuds: 0,
+          guestDuds: 8,
           hostIntercepts: 20,
           guestIntercepts: 10,
         }),
       ).toBe("guest");
 
+      // 2. Tied HP -> fewest duds wins even with fewer intercepts
+      expect(
+        resolveAmmoDepletedWinner({
+          hostHp: 5,
+          guestHp: 5,
+          hostDuds: 1,
+          guestDuds: 3,
+          hostIntercepts: 10,
+          guestIntercepts: 20,
+        }),
+      ).toBe("host");
+
+      expect(
+        resolveAmmoDepletedWinner({
+          hostHp: 4,
+          guestHp: 4,
+          hostDuds: 2,
+          guestDuds: 0,
+          hostIntercepts: 20,
+          guestIntercepts: 10,
+        }),
+      ).toBe("guest");
+
+      // 3. Tied HP and tied duds -> higher intercepts wins
       expect(
         resolveAmmoDepletedWinner({
           hostHp: 3,
           guestHp: 3,
+          hostDuds: 2,
+          guestDuds: 2,
           hostIntercepts: 15,
           guestIntercepts: 14,
         }),
@@ -85,19 +116,114 @@ describe("vocabBattle engine", () => {
         resolveAmmoDepletedWinner({
           hostHp: 3,
           guestHp: 3,
+          hostDuds: 2,
+          guestDuds: 2,
           hostIntercepts: 14,
           guestIntercepts: 15,
         }),
       ).toBe("guest");
 
+      // 4. Tied HP, tied duds, and tied intercepts -> Draw
       expect(
         resolveAmmoDepletedWinner({
           hostHp: 5,
           guestHp: 5,
+          hostDuds: 0,
+          guestDuds: 0,
           hostIntercepts: 23,
           guestIntercepts: 23,
         }),
       ).toBeNull();
+    });
+
+    it("breaks an equal-HP, equal-intercept finish using fewest duds fired", () => {
+      const items = makePairs(2);
+      let state = createInitialBattleState({
+        items,
+        shipHealth: 5,
+        attackerRole: "host",
+      });
+
+      // Turn 1: Host fires p-1 -> Guest fires 1 dud, then intercepts
+      state = launchTorpedo(state, items, {
+        pairId: "p-1",
+        shotId: "d-1",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      state = applyDudTap(state, { cooldownMs: DUD_COOLDOWN_MS, nowMs: 1000 });
+      expect(state.guestDuds).toBe(1);
+      expect(state.hostDuds).toBe(0);
+      state = applyInterceptSuccess(state);
+
+      // Turn 2: Guest fires p-1 -> Host intercepts cleanly (0 duds)
+      state = launchTorpedo(state, items, {
+        pairId: "p-1",
+        shotId: "d-2",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      state = applyInterceptSuccess(state);
+
+      // Turn 3: Host fires last word p-2 -> Guest intercepts cleanly
+      state = launchTorpedo(state, items, {
+        pairId: "p-2",
+        shotId: "d-3",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      state = applyInterceptSuccess(state);
+
+      // Turn 4: Guest fires last word p-2 -> Host intercepts cleanly -> Host has 0 ammo -> ends!
+      state = launchTorpedo(state, items, {
+        pairId: "p-2",
+        shotId: "d-4",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      state = applyInterceptSuccess(state);
+
+      expect(state.phase).toBe("finished");
+      expect(state.finishReason).toBe("ammo_depleted");
+      expect(state.hostHp).toBe(5);
+      expect(state.guestHp).toBe(5);
+      expect(state.hostIntercepts).toBe(2);
+      expect(state.guestIntercepts).toBe(2);
+      expect(state.hostDuds).toBe(0);
+      expect(state.guestDuds).toBe(1);
+      expect(state.winnerRole).toBe("host");
+    });
+
+    it("reconciles dropped dud broadcasts on intercept and impact without double-counting", () => {
+      const items = makePairs(2);
+      let state = createInitialBattleState({
+        items,
+        shipHealth: 5,
+        attackerRole: "host",
+      });
+
+      // Shot 1: local saw 1 dud, broadcast reports 2 duds -> adds only the missing 1
+      state = launchTorpedo(state, items, {
+        pairId: "p-1",
+        shotId: "r-1",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      state = applyDudTap(state, { cooldownMs: DUD_COOLDOWN_MS, nowMs: 1000 });
+      state = applyInterceptSuccess(state, 2);
+      expect(state.guestDuds).toBe(2);
+
+      // Shot 2: local saw 1 dud, broadcast also reports 1 dud -> no double-count
+      state = launchTorpedo(state, items, {
+        pairId: "p-1",
+        shotId: "r-2",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      state = applyDudTap(state, { cooldownMs: DUD_COOLDOWN_MS, nowMs: 2000 });
+      state = applyTorpedoImpact(state, 1);
+      expect(state.hostDuds).toBe(1);
+      expect(state.missedWords[0]?.dudAttempts).toBe(1);
     });
 
     it("gives the second player their equal final shot on intercept, then ends in a Draw when tied", () => {

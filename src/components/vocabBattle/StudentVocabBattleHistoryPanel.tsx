@@ -139,6 +139,7 @@ export default function StudentVocabBattleHistoryPanel({
             const opponentName = isHost ? (match.guest_name ?? "Partner") : match.host_name;
             const myHp = isHost ? (match.host_hp_remaining ?? 0) : (match.guest_hp_remaining ?? 0);
             const myIntercepts = isHost ? match.host_intercepts : match.guest_intercepts;
+            const myDuds = isHost ? match.host_duds : match.guest_duds;
             const isDraw = match.winner_id === null;
             const didWin = match.winner_id === studentId;
             const missed = (history.missedRowsByMatchId[match.id] ?? []).filter(
@@ -168,6 +169,7 @@ export default function StudentVocabBattleHistoryPanel({
                     </div>
                     <p className="truncate text-xs text-ink-muted">
                       {match.vocab_list_title} · HP: {myHp}/{match.settings_snapshot.shipHealth} ·{" "}
+                      {t("vocabBattle.summary.duds", "Duds")}: {myDuds} ·{" "}
                       {t("vocabBattle.reports.interceptsCol", "Intercepts")}: {myIntercepts} ·{" "}
                       {match.completed_at
                         ? new Date(match.completed_at).toLocaleDateString()

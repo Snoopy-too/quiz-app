@@ -104,6 +104,8 @@ export function createInitialBattleState(params: {
     guestShotsFired: 0,
     hostIntercepts: 0,
     guestIntercepts: 0,
+    hostDuds: 0,
+    guestDuds: 0,
     totalTurns: 0,
     activeShot: null,
     lastMissedPair: null,
@@ -117,17 +119,22 @@ export function createInitialBattleState(params: {
  * Determines the winner when a match ends due to artillery depletion
  * (neither ship reached 0 HP):
  * 1. Higher remaining HP wins.
- * 2. If tied on HP, higher total intercepts wins.
- * 3. If still tied, returns null (Draw).
+ * 2. If tied on HP, fewest total duds fired wins.
+ * 3. If still tied, higher total intercepts wins.
+ * 4. If still tied, returns null (Draw).
  */
 export function resolveAmmoDepletedWinner(params: {
   hostHp: number;
   guestHp: number;
+  hostDuds: number;
+  guestDuds: number;
   hostIntercepts: number;
   guestIntercepts: number;
 }): PlayerRole | null {
   if (params.hostHp > params.guestHp) return "host";
   if (params.guestHp > params.hostHp) return "guest";
+  if (params.hostDuds < params.guestDuds) return "host";
+  if (params.guestDuds < params.hostDuds) return "guest";
   if (params.hostIntercepts > params.guestIntercepts) return "host";
   if (params.guestIntercepts > params.hostIntercepts) return "guest";
   return null;
@@ -221,9 +228,13 @@ export function applyDudTap(
     return state;
   }
 
+  const defenderRole = getOtherRole(state.attackerRole);
+
   return {
     ...state,
     seq: state.seq + 1,
+    hostDuds: defenderRole === "host" ? state.hostDuds + 1 : state.hostDuds,
+    guestDuds: defenderRole === "guest" ? state.guestDuds + 1 : state.guestDuds,
     activeShot: {
       ...state.activeShot,
       dudAttempts: state.activeShot.dudAttempts + 1,
@@ -232,7 +243,10 @@ export function applyDudTap(
   };
 }
 
-export function applyInterceptSuccess(state: LiveBattleState): LiveBattleState {
+export function applyInterceptSuccess(
+  state: LiveBattleState,
+  overrideDudAttempts?: number,
+): LiveBattleState {
   if (state.phase !== "torpedo_in_flight" || !state.activeShot) {
     return state;
   }
@@ -242,6 +256,13 @@ export function applyInterceptSuccess(state: LiveBattleState): LiveBattleState {
     defenderRole === "host" ? state.hostIntercepts + 1 : state.hostIntercepts;
   const nextGuestIntercepts =
     defenderRole === "guest" ? state.guestIntercepts + 1 : state.guestIntercepts;
+  const resolvedShotDuds = Math.max(
+    state.activeShot.dudAttempts,
+    overrideDudAttempts ?? state.activeShot.dudAttempts,
+  );
+  const extraDuds = resolvedShotDuds - state.activeShot.dudAttempts;
+  const nextHostDuds = defenderRole === "host" ? state.hostDuds + extraDuds : state.hostDuds;
+  const nextGuestDuds = defenderRole === "guest" ? state.guestDuds + extraDuds : state.guestDuds;
   const nextAttackerAmmo = defenderRole === "host" ? state.hostAmmoIds : state.guestAmmoIds;
 
   if (nextAttackerAmmo.length === 0) {
@@ -254,12 +275,16 @@ export function applyInterceptSuccess(state: LiveBattleState): LiveBattleState {
       turnSwitchedByStreakCap: false,
       hostIntercepts: nextHostIntercepts,
       guestIntercepts: nextGuestIntercepts,
+      hostDuds: nextHostDuds,
+      guestDuds: nextGuestDuds,
       totalTurns: state.totalTurns + 1,
       activeShot: null,
       lastMissedPair: null,
       winnerRole: resolveAmmoDepletedWinner({
         hostHp: state.hostHp,
         guestHp: state.guestHp,
+        hostDuds: nextHostDuds,
+        guestDuds: nextGuestDuds,
         hostIntercepts: nextHostIntercepts,
         guestIntercepts: nextGuestIntercepts,
       }),
@@ -276,6 +301,8 @@ export function applyInterceptSuccess(state: LiveBattleState): LiveBattleState {
     turnSwitchedByStreakCap: false,
     hostIntercepts: nextHostIntercepts,
     guestIntercepts: nextGuestIntercepts,
+    hostDuds: nextHostDuds,
+    guestDuds: nextGuestDuds,
     totalTurns: state.totalTurns + 1,
     activeShot: null,
     lastMissedPair: null,
@@ -296,13 +323,21 @@ export function applyTorpedoImpact(
   const nextGuestHp = defenderRole === "guest" ? Math.max(0, state.guestHp - 1) : state.guestHp;
   const defenderSunk = defenderRole === "host" ? nextHostHp <= 0 : nextGuestHp <= 0;
 
+  const resolvedShotDuds = Math.max(
+    state.activeShot.dudAttempts,
+    overrideDudAttempts ?? state.activeShot.dudAttempts,
+  );
+  const extraDuds = resolvedShotDuds - state.activeShot.dudAttempts;
+  const nextHostDuds = defenderRole === "host" ? state.hostDuds + extraDuds : state.hostDuds;
+  const nextGuestDuds = defenderRole === "guest" ? state.guestDuds + extraDuds : state.guestDuds;
+
   const missedRecord: MissedWordRecord = {
     pairId: state.activeShot.pairId,
     ja: state.activeShot.ja,
     en: state.activeShot.en,
     defenderRole,
     attackerRole,
-    dudAttempts: overrideDudAttempts ?? state.activeShot.dudAttempts,
+    dudAttempts: resolvedShotDuds,
   };
 
   const nextMissedWords = [...state.missedWords, missedRecord];
@@ -314,6 +349,8 @@ export function applyTorpedoImpact(
       phase: "finished",
       hostHp: nextHostHp,
       guestHp: nextGuestHp,
+      hostDuds: nextHostDuds,
+      guestDuds: nextGuestDuds,
       totalTurns: state.totalTurns + 1,
       activeShot: null,
       lastMissedPair: missedRecord,
@@ -340,6 +377,8 @@ export function applyTorpedoImpact(
       turnSwitchedByStreakCap: reachedCap,
       hostHp: nextHostHp,
       guestHp: nextGuestHp,
+      hostDuds: nextHostDuds,
+      guestDuds: nextGuestDuds,
       totalTurns: state.totalTurns + 1,
       activeShot: null,
       lastMissedPair: missedRecord,
@@ -347,6 +386,8 @@ export function applyTorpedoImpact(
       winnerRole: resolveAmmoDepletedWinner({
         hostHp: nextHostHp,
         guestHp: nextGuestHp,
+        hostDuds: nextHostDuds,
+        guestDuds: nextGuestDuds,
         hostIntercepts: state.hostIntercepts,
         guestIntercepts: state.guestIntercepts,
       }),
@@ -363,6 +404,8 @@ export function applyTorpedoImpact(
     turnSwitchedByStreakCap: reachedCap,
     hostHp: nextHostHp,
     guestHp: nextGuestHp,
+    hostDuds: nextHostDuds,
+    guestDuds: nextGuestDuds,
     totalTurns: state.totalTurns + 1,
     activeShot: null,
     lastMissedPair: missedRecord,

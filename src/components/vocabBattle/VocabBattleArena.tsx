@@ -288,8 +288,16 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   const myIntercepts = myRole === "host" ? battleState.hostIntercepts : battleState.guestIntercepts;
   const enemyIntercepts =
     myRole === "host" ? battleState.guestIntercepts : battleState.hostIntercepts;
-  const wonByInterceptTiebreak = isAmmoDepleted && didIWin && myHp === enemyHp;
-  const lostByInterceptTiebreak = isAmmoDepleted && !didIWin && !isDraw && myHp === enemyHp;
+  const myDuds = myRole === "host" ? battleState.hostDuds : battleState.guestDuds;
+  const enemyDuds = myRole === "host" ? battleState.guestDuds : battleState.hostDuds;
+  const wonByDudsTiebreak = isAmmoDepleted && didIWin && myHp === enemyHp && myDuds < enemyDuds;
+  const lostByDudsTiebreak =
+    isAmmoDepleted && !didIWin && !isDraw && myHp === enemyHp && enemyDuds < myDuds;
+  const wonByInterceptTiebreak =
+    isAmmoDepleted && didIWin && myHp === enemyHp && myDuds === enemyDuds;
+  const lostByInterceptTiebreak =
+    isAmmoDepleted && !didIWin && !isDraw && myHp === enemyHp && myDuds === enemyDuds;
+  const wonByTiebreak = wonByDudsTiebreak || wonByInterceptTiebreak;
   const myMissedWords = battleState.missedWords.filter((m) => m.defenderRole === myRole);
 
   const myIsTeal = myRole === "host";
@@ -729,7 +737,7 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
                 <h2 className="text-2xl font-black text-ink">
                   {isDraw
                     ? t("vocabBattle.summary.draw", "Draw — Even Match!")
-                    : wonByInterceptTiebreak
+                    : wonByTiebreak
                       ? t("vocabBattle.summary.victoryTiebreak", "Victory (Tie-Breaker)!")
                       : didIWin
                         ? t("vocabBattle.summary.victory", "Victory!")
@@ -741,56 +749,76 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
                   {isDraw
                     ? t("vocabBattle.summary.drawDesc", {
                         myHp,
+                        myDuds,
                         myIntercepts,
                         defaultValue:
-                          "Artillery spent — both ships finished tied at {{myHp}} HP and {{myIntercepts}} intercepts!",
+                          "Artillery spent — both ships finished tied at {{myHp}} HP, {{myDuds}} duds, and {{myIntercepts}} intercepts!",
                       })
-                    : wonByInterceptTiebreak
-                      ? t("vocabBattle.summary.victoryAmmoInterceptDesc", {
+                    : wonByDudsTiebreak
+                      ? t("vocabBattle.summary.victoryAmmoDudsDesc", {
                           myHp,
-                          myIntercepts,
-                          enemyIntercepts,
+                          myDuds,
+                          enemyDuds,
                           defaultValue:
-                            "Artillery spent at {{myHp}} HP each — you won the tie-breaker with more intercepts ({{myIntercepts}} vs {{enemyIntercepts}})!",
+                            "Artillery spent at {{myHp}} HP each — you won the tie-breaker with fewer duds ({{myDuds}} vs {{enemyDuds}})!",
                         })
-                      : lostByInterceptTiebreak
-                        ? t("vocabBattle.summary.defeatAmmoInterceptDesc", {
+                      : lostByDudsTiebreak
+                        ? t("vocabBattle.summary.defeatAmmoDudsDesc", {
                             name: enemyName,
                             myHp,
-                            myIntercepts,
-                            enemyIntercepts,
+                            myDuds,
+                            enemyDuds,
                             defaultValue:
-                              "Artillery spent at {{myHp}} HP each — {{name}} won the tie-breaker with more intercepts ({{enemyIntercepts}} vs {{myIntercepts}}).",
+                              "Artillery spent at {{myHp}} HP each — {{name}} won the tie-breaker with fewer duds ({{enemyDuds}} vs {{myDuds}}).",
                           })
-                        : isAmmoDepleted && didIWin
-                          ? t("vocabBattle.summary.victoryAmmoHpDesc", {
+                        : wonByInterceptTiebreak
+                          ? t("vocabBattle.summary.victoryAmmoInterceptDesc", {
                               myHp,
-                              enemyHp,
+                              myDuds,
+                              myIntercepts,
+                              enemyIntercepts,
                               defaultValue:
-                                "Artillery spent — your ship finished with more HP ({{myHp}} vs {{enemyHp}})!",
+                                "Artillery spent at {{myHp}} HP and {{myDuds}} duds each — you won the tie-breaker with more intercepts ({{myIntercepts}} vs {{enemyIntercepts}})!",
                             })
-                          : isAmmoDepleted
-                            ? t("vocabBattle.summary.defeatAmmoHpDesc", {
+                          : lostByInterceptTiebreak
+                            ? t("vocabBattle.summary.defeatAmmoInterceptDesc", {
                                 name: enemyName,
                                 myHp,
-                                enemyHp,
+                                myDuds,
+                                myIntercepts,
+                                enemyIntercepts,
                                 defaultValue:
-                                  "Artillery spent — {{name}} finished with more HP ({{enemyHp}} vs {{myHp}}).",
+                                  "Artillery spent at {{myHp}} HP and {{myDuds}} duds each — {{name}} won the tie-breaker with more intercepts ({{enemyIntercepts}} vs {{myIntercepts}}).",
                               })
-                            : didIWin
-                              ? t("vocabBattle.summary.victoryDesc", {
-                                  name: enemyName,
-                                  defaultValue: "You sank {{name}}'s battleship!",
-                                })
-                              : t("vocabBattle.summary.defeatDesc", {
-                                  name: enemyName,
+                            : isAmmoDepleted && didIWin
+                              ? t("vocabBattle.summary.victoryAmmoHpDesc", {
+                                  myHp,
+                                  enemyHp,
                                   defaultValue:
-                                    "{{name}} sank your battleship. Ready for a rematch?",
-                                })}
+                                    "Artillery spent — your ship finished with more HP ({{myHp}} vs {{enemyHp}})!",
+                                })
+                              : isAmmoDepleted
+                                ? t("vocabBattle.summary.defeatAmmoHpDesc", {
+                                    name: enemyName,
+                                    myHp,
+                                    enemyHp,
+                                    defaultValue:
+                                      "Artillery spent — {{name}} finished with more HP ({{enemyHp}} vs {{myHp}}).",
+                                  })
+                                : didIWin
+                                  ? t("vocabBattle.summary.victoryDesc", {
+                                      name: enemyName,
+                                      defaultValue: "You sank {{name}}'s battleship!",
+                                    })
+                                  : t("vocabBattle.summary.defeatDesc", {
+                                      name: enemyName,
+                                      defaultValue:
+                                        "{{name}} sank your battleship. Ready for a rematch?",
+                                    })}
                 </p>
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5 text-center">
+              <div className="grid grid-cols-2 gap-2.5 text-center sm:grid-cols-4">
                 <div className="rounded-xl border border-line bg-surface-muted/50 p-3">
                   <p className="text-xs text-ink-muted">
                     {t("vocabBattle.summary.hpLeft", "HP left")}
@@ -798,6 +826,12 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
                   <p className="mt-0.5 text-xl font-bold text-ink">
                     {myHp}/{maxHp}
                   </p>
+                </div>
+                <div className="rounded-xl border border-line bg-surface-muted/50 p-3">
+                  <p className="text-xs text-ink-muted">
+                    {t("vocabBattle.summary.duds", "Duds")}
+                  </p>
+                  <p className="mt-0.5 text-xl font-bold text-warning-500">{myDuds}</p>
                 </div>
                 <div className="rounded-xl border border-line bg-surface-muted/50 p-3">
                   <p className="text-xs text-ink-muted">
