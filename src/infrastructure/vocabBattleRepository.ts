@@ -445,13 +445,14 @@ export async function checkpointBattleMatchState(
 
 export async function completeBattleMatch(params: {
   matchId: string;
-  winnerId: string;
+  winnerId: string | null;
   liveState: LiveBattleState;
 }): Promise<VocabBattleMatchRecord> {
   const { liveState } = params;
   const { data, error } = await supabase.rpc("complete_vocab_battle_match", {
     p_match_id: params.matchId,
-    p_winner_id: params.winnerId,
+    // Postgres accepts NULL for a Draw; generated RPC args type non-default UUID params as string.
+    p_winner_id: params.winnerId as unknown as string,
     p_host_hp: liveState.hostHp,
     p_guest_hp: liveState.guestHp,
     p_host_shots: liveState.hostShotsFired,

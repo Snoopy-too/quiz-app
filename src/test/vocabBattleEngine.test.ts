@@ -10,6 +10,7 @@ import {
   evaluateDefenseTap,
   finishLearningPause,
   launchTorpedo,
+  resolveAmmoDepletedWinner,
 } from "../domain/vocabBattle/engine";
 import type { VocabPair } from "../schemas/vocabBattle";
 
@@ -51,8 +52,55 @@ describe("vocabBattle engine", () => {
     });
   });
 
-  describe("ammo consumption and auto-restock", () => {
-    it("removes fired Japanese word from attacker rack and reloads when depleted", () => {
+  describe("finite artillery and end-of-deck resolution", () => {
+    it("resolves ammo-depleted winners by HP, then intercepts, then Draw", () => {
+      expect(
+        resolveAmmoDepletedWinner({
+          hostHp: 4,
+          guestHp: 2,
+          hostIntercepts: 10,
+          guestIntercepts: 20,
+        }),
+      ).toBe("host");
+
+      expect(
+        resolveAmmoDepletedWinner({
+          hostHp: 2,
+          guestHp: 5,
+          hostIntercepts: 20,
+          guestIntercepts: 10,
+        }),
+      ).toBe("guest");
+
+      expect(
+        resolveAmmoDepletedWinner({
+          hostHp: 3,
+          guestHp: 3,
+          hostIntercepts: 15,
+          guestIntercepts: 14,
+        }),
+      ).toBe("host");
+
+      expect(
+        resolveAmmoDepletedWinner({
+          hostHp: 3,
+          guestHp: 3,
+          hostIntercepts: 14,
+          guestIntercepts: 15,
+        }),
+      ).toBe("guest");
+
+      expect(
+        resolveAmmoDepletedWinner({
+          hostHp: 5,
+          guestHp: 5,
+          hostIntercepts: 23,
+          guestIntercepts: 23,
+        }),
+      ).toBeNull();
+    });
+
+    it("gives the second player their equal final shot on intercept, then ends in a Draw when tied", () => {
       const items = makePairs(2);
       let state = createInitialBattleState({
         items,
@@ -60,7 +108,7 @@ describe("vocabBattle engine", () => {
         attackerRole: "host",
       });
 
-      // Shot 1 by host: p-1
+      // Turn 1: Host fires p-1 -> Guest intercepts
       state = launchTorpedo(state, items, {
         pairId: "p-1",
         shotId: "s-1",
@@ -68,16 +116,76 @@ describe("vocabBattle engine", () => {
         travelDurationMs: 12000,
       });
       expect(state.hostAmmoIds).toEqual(["p-2"]);
-      expect(state.hostShotsFired).toBe(1);
+      state = applyInterceptSuccess(state);
+      expect(state.phase).toBe("attack_select");
+      expect(state.attackerRole).toBe("guest");
 
-      // Torpedo hits guest -> learning pause -> resume
-      state = applyTorpedoImpact(state, items);
-      expect(state.phase).toBe("learning_pause");
-      state = finishLearningPause(state);
+      // Turn 2: Guest fires p-1 -> Host intercepts
+      state = launchTorpedo(state, items, {
+        pairId: "p-1",
+        shotId: "s-2",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      expect(state.guestAmmoIds).toEqual(["p-2"]);
+      state = applyInterceptSuccess(state);
       expect(state.phase).toBe("attack_select");
       expect(state.attackerRole).toBe("host");
 
-      // Shot 2 by host: p-2 (rack hits 0, still host turn, or next turn restocks)
+      // Turn 3: Host fires last word p-2 -> Guest intercepts -> Guest still has 1 word left!
+      state = launchTorpedo(state, items, {
+        pairId: "p-2",
+        shotId: "s-3",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      expect(state.hostAmmoIds).toEqual([]);
+      state = applyInterceptSuccess(state);
+      expect(state.phase).toBe("attack_select");
+      expect(state.attackerRole).toBe("guest");
+      expect(state.guestAmmoIds).toEqual(["p-2"]);
+
+      // Turn 4: Guest fires last word p-2 -> Host intercepts -> Host has 0 words left -> Match ends!
+      state = launchTorpedo(state, items, {
+        pairId: "p-2",
+        shotId: "s-4",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      expect(state.guestAmmoIds).toEqual([]);
+      state = applyInterceptSuccess(state);
+
+      expect(state.phase).toBe("finished");
+      expect(state.finishReason).toBe("ammo_depleted");
+      expect(state.winnerRole).toBeNull();
+      expect(state.hostHp).toBe(5);
+      expect(state.guestHp).toBe(5);
+      expect(state.hostIntercepts).toBe(2);
+      expect(state.guestIntercepts).toBe(2);
+      expect(state.hostAmmoIds).toEqual([]);
+      expect(state.guestAmmoIds).toEqual([]);
+    });
+
+    it("ends immediately when the attacker hits on their last word (non-lethal) and awards higher HP", () => {
+      const items = makePairs(2);
+      let state = createInitialBattleState({
+        items,
+        shipHealth: 5,
+        attackerRole: "host",
+      });
+
+      // Shot 1 by host: hits guest (HP 4), host keeps turn
+      state = launchTorpedo(state, items, {
+        pairId: "p-1",
+        shotId: "s-1",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+      state = applyTorpedoImpact(state);
+      expect(state.phase).toBe("learning_pause");
+      state = finishLearningPause(state);
+
+      // Shot 2 by host (last word): hits guest (HP 3), host keeps turn but has 0 ammo left -> ends!
       state = launchTorpedo(state, items, {
         pairId: "p-2",
         shotId: "s-2",
@@ -85,10 +193,68 @@ describe("vocabBattle engine", () => {
         travelDurationMs: 12000,
       });
       expect(state.hostAmmoIds).toEqual([]);
+      state = applyTorpedoImpact(state);
 
-      // Hit again -> host keeps turn (streak 2/3) and rack auto-restocks to full!
-      state = applyTorpedoImpact(state, items);
-      expect(state.hostAmmoIds).toEqual(["p-1", "p-2"]);
+      expect(state.phase).toBe("finished");
+      expect(state.finishReason).toBe("ammo_depleted");
+      expect(state.winnerRole).toBe("host");
+      expect(state.hostHp).toBe(5);
+      expect(state.guestHp).toBe(3);
+      expect(state.missedWords).toHaveLength(2);
+    });
+
+    it("uses intercepts as tie-breaker when HP is tied upon artillery depletion", () => {
+      const items = makePairs(2);
+      const seeded = {
+        ...createInitialBattleState({ items, shipHealth: 5, attackerRole: "guest" }),
+        hostHp: 4,
+        guestHp: 3,
+        hostIntercepts: 2,
+        guestIntercepts: 1,
+        hostAmmoIds: ["p-2"],
+        guestAmmoIds: ["p-2"],
+      };
+      const launched = launchTorpedo(seeded, items, {
+        pairId: "p-2",
+        shotId: "seed-1",
+        defenseOptionIds: ["p-1", "p-2"],
+        travelDurationMs: 12000,
+      });
+
+      // Guest hits Host (HP ties 3-3); Guest keeps turn with 0 ammo -> Host wins on intercepts (2 vs 1)
+      const finished = applyTorpedoImpact(launched);
+      expect(finished.phase).toBe("finished");
+      expect(finished.finishReason).toBe("ammo_depleted");
+      expect(finished.hostHp).toBe(3);
+      expect(finished.guestHp).toBe(3);
+      expect(finished.winnerRole).toBe("host");
+    });
+
+    it("ends when a 3-shot streak cap switches turns to an opponent who has 0 artillery left", () => {
+      const items = makePairs(4);
+      const seeded = {
+        ...createInitialBattleState({ items, shipHealth: 5, attackerRole: "guest" }),
+        attackerStreak: 2,
+        hostHp: 4,
+        guestHp: 4,
+        hostAmmoIds: [],
+        guestAmmoIds: ["p-3", "p-4"],
+      };
+      const launched = launchTorpedo(seeded, items, {
+        pairId: "p-3",
+        shotId: "cap-end",
+        defenseOptionIds: ["p-1", "p-2", "p-3", "p-4"],
+        travelDurationMs: 12000,
+      });
+      const finished = applyTorpedoImpact(launched);
+
+      expect(finished.phase).toBe("finished");
+      expect(finished.finishReason).toBe("ammo_depleted");
+      expect(finished.turnSwitchedByStreakCap).toBe(true);
+      expect(finished.attackerRole).toBe("host");
+      expect(finished.hostHp).toBe(3);
+      expect(finished.guestHp).toBe(4);
+      expect(finished.winnerRole).toBe("guest");
     });
 
     it("ignores firing a word not currently in the attacker rack", () => {
@@ -105,7 +271,7 @@ describe("vocabBattle engine", () => {
         defenseOptionIds: ["p-1", "p-2", "p-3"],
         travelDurationMs: 12000,
       });
-      state = applyTorpedoImpact(state, items);
+      state = applyTorpedoImpact(state);
       state = finishLearningPause(state);
 
       // Re-firing p-1 should be a no-op
@@ -143,7 +309,7 @@ describe("vocabBattle engine", () => {
 
       // After cooldown expires, correct tap intercepts
       expect(evaluateDefenseTap(state, items, "p-1", 2600)).toBe("intercept");
-      state = applyInterceptSuccess(state, items);
+      state = applyInterceptSuccess(state);
       expect(state.phase).toBe("attack_select");
       expect(state.attackerRole).toBe("guest");
       expect(state.guestIntercepts).toBe(1);
@@ -187,7 +353,7 @@ describe("vocabBattle engine", () => {
           defenseOptionIds: ["p-1", "p-2", "p-3", "p-4", "p-5"],
           travelDurationMs: 12000,
         });
-        state = applyTorpedoImpact(state, items);
+        state = applyTorpedoImpact(state);
         if (shot < MAX_CONSECUTIVE_SHOTS) {
           expect(state.attackerRole).toBe("host");
           expect(state.attackerStreak).toBe(shot);
@@ -203,8 +369,8 @@ describe("vocabBattle engine", () => {
       expect(state.missedWords).toHaveLength(3);
     });
 
-    it("ends the round when ship health reaches 0 and sets winnerRole", () => {
-      const items = makePairs(4);
+    it("ends the round with finishReason ship_sunk when ship health reaches 0, even on the last word", () => {
+      const items = makePairs(1);
       let state = createInitialBattleState({
         items,
         shipHealth: 1,
@@ -214,12 +380,14 @@ describe("vocabBattle engine", () => {
       state = launchTorpedo(state, items, {
         pairId: "p-1",
         shotId: "s-final",
-        defenseOptionIds: ["p-1", "p-2"],
+        defenseOptionIds: ["p-1"],
         travelDurationMs: 12000,
       });
-      state = applyTorpedoImpact(state, items);
+      expect(state.guestAmmoIds).toEqual([]);
+      state = applyTorpedoImpact(state);
 
       expect(state.phase).toBe("finished");
+      expect(state.finishReason).toBe("ship_sunk");
       expect(state.hostHp).toBe(0);
       expect(state.winnerRole).toBe("guest");
     });

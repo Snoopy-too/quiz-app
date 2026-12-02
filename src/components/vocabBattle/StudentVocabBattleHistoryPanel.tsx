@@ -139,6 +139,7 @@ export default function StudentVocabBattleHistoryPanel({
             const opponentName = isHost ? (match.guest_name ?? "Partner") : match.host_name;
             const myHp = isHost ? (match.host_hp_remaining ?? 0) : (match.guest_hp_remaining ?? 0);
             const myIntercepts = isHost ? match.host_intercepts : match.guest_intercepts;
+            const isDraw = match.winner_id === null;
             const didWin = match.winner_id === studentId;
             const missed = (history.missedRowsByMatchId[match.id] ?? []).filter(
               (r) => r.defender_id === studentId,
@@ -154,10 +155,12 @@ export default function StudentVocabBattleHistoryPanel({
                 >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant={didWin ? "success" : "neutral"}>
+                      <Badge variant={didWin ? "success" : isDraw ? "brand" : "neutral"}>
                         {didWin
                           ? t("vocabBattle.results.wonBadge", "Win")
-                          : t("vocabBattle.results.lostBadge", "Loss")}
+                          : isDraw
+                            ? t("vocabBattle.results.drawBadge", "Draw")
+                            : t("vocabBattle.results.lostBadge", "Loss")}
                       </Badge>
                       <span className="truncate font-semibold text-ink">
                         vs {opponentName}
