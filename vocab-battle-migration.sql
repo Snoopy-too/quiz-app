@@ -100,6 +100,8 @@ CREATE TABLE IF NOT EXISTS public.vocab_battle_matches (
   guest_shots_fired INTEGER NOT NULL DEFAULT 0,
   host_intercepts INTEGER NOT NULL DEFAULT 0,
   guest_intercepts INTEGER NOT NULL DEFAULT 0,
+  host_duds INTEGER NOT NULL DEFAULT 0 CHECK (host_duds >= 0),
+  guest_duds INTEGER NOT NULL DEFAULT 0 CHECK (guest_duds >= 0),
   total_turns INTEGER NOT NULL DEFAULT 0,
   rematch_of_id UUID REFERENCES public.vocab_battle_matches(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -412,6 +414,8 @@ AS $$
     'guestShotsFired', 0,
     'hostIntercepts', 0,
     'guestIntercepts', 0,
+    'hostDuds', 0,
+    'guestDuds', 0,
     'totalTurns', 0,
     'activeShot', NULL,
     'lastMissedPair', NULL,
@@ -609,7 +613,7 @@ REVOKE ALL ON FUNCTION public.join_vocab_battle_match(TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.join_vocab_battle_match(TEXT) TO authenticated;
 
 -- RPC 3: Idempotent Match Completion + Missed Words Logging
-CREATE OR REPLACE FUNCTION public.complete_vocab_battle_match(
+CREATE OR REPLACE FUNCTION public.finalize_vocab_battle_match(
   p_match_id UUID,
   p_winner_id UUID,
   p_host_hp INTEGER,
@@ -618,6 +622,8 @@ CREATE OR REPLACE FUNCTION public.complete_vocab_battle_match(
   p_guest_shots INTEGER,
   p_host_intercepts INTEGER,
   p_guest_intercepts INTEGER,
+  p_host_duds INTEGER,
+  p_guest_duds INTEGER,
   p_total_turns INTEGER,
   p_missed_words JSONB DEFAULT '[]'::jsonb
 )
@@ -635,6 +641,8 @@ DECLARE
   v_guest_shots INTEGER := GREATEST(0, COALESCE(p_guest_shots, 0));
   v_host_intercepts INTEGER := GREATEST(0, COALESCE(p_host_intercepts, 0));
   v_guest_intercepts INTEGER := GREATEST(0, COALESCE(p_guest_intercepts, 0));
+  v_host_duds INTEGER := GREATEST(0, COALESCE(p_host_duds, 0));
+  v_guest_duds INTEGER := GREATEST(0, COALESCE(p_guest_duds, 0));
   v_total_turns INTEGER := GREATEST(0, COALESCE(p_total_turns, 0));
 BEGIN
   IF v_uid IS NULL THEN
@@ -667,6 +675,7 @@ BEGIN
     IF v_host_hp <= 0
        OR v_guest_hp <= 0
        OR v_host_hp <> v_guest_hp
+       OR v_host_duds <> v_guest_duds
        OR v_host_intercepts <> v_guest_intercepts THEN
       RAISE EXCEPTION 'INVALID_DRAW';
     END IF;
@@ -685,6 +694,8 @@ BEGIN
     guest_shots_fired = v_guest_shots,
     host_intercepts = v_host_intercepts,
     guest_intercepts = v_guest_intercepts,
+    host_duds = v_host_duds,
+    guest_duds = v_guest_duds,
     total_turns = v_total_turns,
     live_state = CASE
       WHEN live_state IS NOT NULL THEN
@@ -696,6 +707,8 @@ BEGIN
           'guestShotsFired', v_guest_shots,
           'hostIntercepts', v_host_intercepts,
           'guestIntercepts', v_guest_intercepts,
+          'hostDuds', v_host_duds,
+          'guestDuds', v_guest_duds,
           'totalTurns', v_total_turns,
           'activeShot', NULL,
           'winnerRole', CASE
@@ -753,8 +766,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.complete_vocab_battle_match(UUID, UUID, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, JSONB) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.complete_vocab_battle_match(UUID, UUID, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, JSONB) TO authenticated;
+REVOKE ALL ON FUNCTION public.finalize_vocab_battle_match(UUID, UUID, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.finalize_vocab_battle_match(UUID, UUID, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, JSONB) TO authenticated;
 
 -- RPC 4: Idempotent Instant Rematch
 CREATE OR REPLACE FUNCTION public.create_vocab_battle_rematch(p_previous_match_id UUID)

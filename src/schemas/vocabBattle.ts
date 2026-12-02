@@ -128,6 +128,8 @@ export const LiveBattleStateSchema = z.object({
   guestShotsFired: z.number().int().nonnegative(),
   hostIntercepts: z.number().int().nonnegative(),
   guestIntercepts: z.number().int().nonnegative(),
+  hostDuds: z.number().int().nonnegative().default(0),
+  guestDuds: z.number().int().nonnegative().default(0),
   totalTurns: z.number().int().nonnegative(),
   activeShot: ActiveTorpedoShotSchema.nullable(),
   lastMissedPair: MissedWordRecordSchema.nullable(),
@@ -167,6 +169,7 @@ export const BattleBroadcastEventSchema = z.discriminatedUnion("type", [
     shotId: z.string().min(1),
     pairId: z.string().min(1),
     elapsedMs: z.number().nonnegative(),
+    dudAttempts: z.number().int().nonnegative().optional(),
   }),
   z.object({
     type: z.literal("torpedo_impact"),

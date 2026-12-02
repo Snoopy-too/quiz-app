@@ -84,6 +84,8 @@ export interface VocabBattleMatchRecord {
   guest_shots_fired: number;
   host_intercepts: number;
   guest_intercepts: number;
+  host_duds: number;
+  guest_duds: number;
   total_turns: number;
   rematch_of_id: string | null;
   created_at: string;

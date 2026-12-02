@@ -115,6 +115,8 @@ export function mapMatchRow(row: MatchRow): VocabBattleMatchRecord {
     guest_shots_fired: row.guest_shots_fired,
     host_intercepts: row.host_intercepts,
     guest_intercepts: row.guest_intercepts,
+    host_duds: row.host_duds,
+    guest_duds: row.guest_duds,
     total_turns: row.total_turns,
     rematch_of_id: row.rematch_of_id,
     created_at: row.created_at,
@@ -433,6 +435,8 @@ export async function checkpointBattleMatchState(
       guest_shots_fired: liveState.guestShotsFired,
       host_intercepts: liveState.hostIntercepts,
       guest_intercepts: liveState.guestIntercepts,
+      host_duds: liveState.hostDuds,
+      guest_duds: liveState.guestDuds,
       total_turns: liveState.totalTurns,
     })
     .eq("id", matchId)
@@ -449,7 +453,7 @@ export async function completeBattleMatch(params: {
   liveState: LiveBattleState;
 }): Promise<VocabBattleMatchRecord> {
   const { liveState } = params;
-  const { data, error } = await supabase.rpc("complete_vocab_battle_match", {
+  const { data, error } = await supabase.rpc("finalize_vocab_battle_match", {
     p_match_id: params.matchId,
     // Postgres accepts NULL for a Draw; generated RPC args type non-default UUID params as string.
     p_winner_id: params.winnerId as unknown as string,
@@ -459,6 +463,8 @@ export async function completeBattleMatch(params: {
     p_guest_shots: liveState.guestShotsFired,
     p_host_intercepts: liveState.hostIntercepts,
     p_guest_intercepts: liveState.guestIntercepts,
+    p_host_duds: liveState.hostDuds,
+    p_guest_duds: liveState.guestDuds,
     p_total_turns: liveState.totalTurns,
     p_missed_words: liveState.missedWords as unknown as Json,
   });
@@ -488,6 +494,7 @@ export interface StudentBattleAggregate {
   wins: number;
   shotsFired: number;
   intercepts: number;
+  duds: number;
   missedCount: number;
 }
 
@@ -570,6 +577,7 @@ export async function fetchTeacherVocabBattleReport(
         wins: 0,
         shotsFired: 0,
         intercepts: 0,
+        duds: 0,
         missedCount: studentMissedCounts.get(studentId) ?? 0,
       };
       studentMap.set(studentId, entry);
@@ -585,6 +593,7 @@ export async function fetchTeacherVocabBattleReport(
     hostAgg.matchesPlayed += 1;
     hostAgg.shotsFired += m.host_shots_fired;
     hostAgg.intercepts += m.host_intercepts;
+    hostAgg.duds += m.host_duds;
     if (m.winner_id === m.host_id) hostAgg.wins += 1;
 
     if (m.guest_id) {
@@ -592,6 +601,7 @@ export async function fetchTeacherVocabBattleReport(
       guestAgg.matchesPlayed += 1;
       guestAgg.shotsFired += m.guest_shots_fired;
       guestAgg.intercepts += m.guest_intercepts;
+      guestAgg.duds += m.guest_duds;
       if (m.winner_id === m.guest_id) guestAgg.wins += 1;
     }
   }

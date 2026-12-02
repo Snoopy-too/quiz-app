@@ -1364,11 +1364,13 @@ export type Database = {
           completed_at: string | null
           created_at: string
           game_mode: string
+          guest_duds: number
           guest_hp_remaining: number | null
           guest_id: string | null
           guest_intercepts: number
           guest_name: string | null
           guest_shots_fired: number
+          host_duds: number
           host_hp_remaining: number | null
           host_id: string
           host_intercepts: number
@@ -1393,11 +1395,13 @@ export type Database = {
           completed_at?: string | null
           created_at?: string
           game_mode?: string
+          guest_duds?: number
           guest_hp_remaining?: number | null
           guest_id?: string | null
           guest_intercepts?: number
           guest_name?: string | null
           guest_shots_fired?: number
+          host_duds?: number
           host_hp_remaining?: number | null
           host_id: string
           host_intercepts?: number
@@ -1421,11 +1425,13 @@ export type Database = {
           completed_at?: string | null
           created_at?: string
           game_mode?: string
+          guest_duds?: number
           guest_hp_remaining?: number | null
           guest_id?: string | null
           guest_intercepts?: number
           guest_name?: string | null
           guest_shots_fired?: number
+          host_duds?: number
           host_hp_remaining?: number | null
           host_id?: string
           host_intercepts?: number
@@ -1710,11 +1716,13 @@ export type Database = {
           completed_at: string | null
           created_at: string
           game_mode: string
+          guest_duds: number
           guest_hp_remaining: number | null
           guest_id: string | null
           guest_intercepts: number
           guest_name: string | null
           guest_shots_fired: number
+          host_duds: number
           host_hp_remaining: number | null
           host_id: string
           host_intercepts: number
@@ -1747,11 +1755,13 @@ export type Database = {
           completed_at: string | null
           created_at: string
           game_mode: string
+          guest_duds: number
           guest_hp_remaining: number | null
           guest_id: string | null
           guest_intercepts: number
           guest_name: string | null
           guest_shots_fired: number
+          host_duds: number
           host_hp_remaining: number | null
           host_id: string
           host_intercepts: number
@@ -1784,11 +1794,13 @@ export type Database = {
           completed_at: string | null
           created_at: string
           game_mode: string
+          guest_duds: number
           guest_hp_remaining: number | null
           guest_id: string | null
           guest_intercepts: number
           guest_name: string | null
           guest_shots_fired: number
+          host_duds: number
           host_hp_remaining: number | null
           host_id: string
           host_intercepts: number
@@ -1819,6 +1831,58 @@ export type Database = {
         Args: { target_user_id: string }
         Returns: undefined
       }
+      finalize_vocab_battle_match: {
+        Args: {
+          p_guest_duds: number
+          p_guest_hp: number
+          p_guest_intercepts: number
+          p_guest_shots: number
+          p_host_duds: number
+          p_host_hp: number
+          p_host_intercepts: number
+          p_host_shots: number
+          p_match_id: string
+          p_missed_words?: Json
+          p_total_turns: number
+          p_winner_id: string
+        }
+        Returns: {
+          completed_at: string | null
+          created_at: string
+          game_mode: string
+          guest_duds: number
+          guest_hp_remaining: number | null
+          guest_id: string | null
+          guest_intercepts: number
+          guest_name: string | null
+          guest_shots_fired: number
+          host_duds: number
+          host_hp_remaining: number | null
+          host_id: string
+          host_intercepts: number
+          host_name: string
+          host_shots_fired: number
+          id: string
+          live_state: Json | null
+          pin: string
+          rematch_of_id: string | null
+          school_id: string | null
+          settings_snapshot: NonNullable<Json>
+          started_at: string | null
+          status: string
+          teacher_id: string
+          total_turns: number
+          vocab_list_id: string | null
+          vocab_list_title: string
+          winner_id: string | null
+        }
+        SetofOptions: {
+          from: "*"
+          to: "vocab_battle_matches"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       generate_teacher_code: {
         Args: Record<PropertyKey, never>
         Returns: string
@@ -1843,11 +1907,13 @@ export type Database = {
           completed_at: string | null
           created_at: string
           game_mode: string
+          guest_duds: number
           guest_hp_remaining: number | null
           guest_id: string | null
           guest_intercepts: number
           guest_name: string | null
           guest_shots_fired: number
+          host_duds: number
           host_hp_remaining: number | null
           host_id: string
           host_intercepts: number
