@@ -111,6 +111,9 @@ export const MissedWordRecordSchema = z.object({
 
 export type MissedWordRecord = z.infer<typeof MissedWordRecordSchema>;
 
+export const BattleFinishReasonSchema = z.enum(["ship_sunk", "ammo_depleted"]);
+export type BattleFinishReason = z.infer<typeof BattleFinishReasonSchema>;
+
 export const LiveBattleStateSchema = z.object({
   seq: z.number().int().nonnegative(),
   phase: BattlePhaseSchema,
@@ -130,6 +133,7 @@ export const LiveBattleStateSchema = z.object({
   lastMissedPair: MissedWordRecordSchema.nullable(),
   missedWords: z.array(MissedWordRecordSchema),
   winnerRole: PlayerRoleSchema.nullable(),
+  finishReason: BattleFinishReasonSchema.nullable().optional().default(null),
 });
 
 export type LiveBattleState = z.infer<typeof LiveBattleStateSchema>;

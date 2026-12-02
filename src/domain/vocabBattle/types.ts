@@ -1,6 +1,7 @@
 import type {
   ActiveTorpedoShot,
   BattleBroadcastEvent,
+  BattleFinishReason,
   BattlePhase,
   BattleSettingsSnapshot,
   LiveBattleState,
@@ -13,6 +14,7 @@ import type {
 export type {
   ActiveTorpedoShot,
   BattleBroadcastEvent,
+  BattleFinishReason,
   BattlePhase,
   BattleSettingsSnapshot,
   LiveBattleState,

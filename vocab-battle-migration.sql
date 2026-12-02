@@ -416,7 +416,8 @@ AS $$
     'activeShot', NULL,
     'lastMissedPair', NULL,
     'missedWords', '[]'::jsonb,
-    'winnerRole', NULL
+    'winnerRole', NULL,
+    'finishReason', NULL
   );
 $$;
 
@@ -628,6 +629,13 @@ AS $$
 DECLARE
   v_uid UUID := auth.uid();
   v_match public.vocab_battle_matches%ROWTYPE;
+  v_host_hp INTEGER := GREATEST(0, COALESCE(p_host_hp, 0));
+  v_guest_hp INTEGER := GREATEST(0, COALESCE(p_guest_hp, 0));
+  v_host_shots INTEGER := GREATEST(0, COALESCE(p_host_shots, 0));
+  v_guest_shots INTEGER := GREATEST(0, COALESCE(p_guest_shots, 0));
+  v_host_intercepts INTEGER := GREATEST(0, COALESCE(p_host_intercepts, 0));
+  v_guest_intercepts INTEGER := GREATEST(0, COALESCE(p_guest_intercepts, 0));
+  v_total_turns INTEGER := GREATEST(0, COALESCE(p_total_turns, 0));
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'NOT_AUTHENTICATED';
@@ -655,7 +663,15 @@ BEGIN
     RAISE EXCEPTION 'MATCH_NOT_ACTIVE';
   END IF;
 
-  IF p_winner_id IS DISTINCT FROM v_match.host_id AND p_winner_id IS DISTINCT FROM v_match.guest_id THEN
+  IF p_winner_id IS NULL THEN
+    IF v_host_hp <= 0
+       OR v_guest_hp <= 0
+       OR v_host_hp <> v_guest_hp
+       OR v_host_intercepts <> v_guest_intercepts THEN
+      RAISE EXCEPTION 'INVALID_DRAW';
+    END IF;
+  ELSIF p_winner_id IS DISTINCT FROM v_match.host_id
+    AND p_winner_id IS DISTINCT FROM v_match.guest_id THEN
     RAISE EXCEPTION 'INVALID_WINNER';
   END IF;
 
@@ -663,13 +679,37 @@ BEGIN
   SET
     status = 'completed',
     winner_id = p_winner_id,
-    host_hp_remaining = GREATEST(0, p_host_hp),
-    guest_hp_remaining = GREATEST(0, p_guest_hp),
-    host_shots_fired = GREATEST(0, p_host_shots),
-    guest_shots_fired = GREATEST(0, p_guest_shots),
-    host_intercepts = GREATEST(0, p_host_intercepts),
-    guest_intercepts = GREATEST(0, p_guest_intercepts),
-    total_turns = GREATEST(0, p_total_turns),
+    host_hp_remaining = v_host_hp,
+    guest_hp_remaining = v_guest_hp,
+    host_shots_fired = v_host_shots,
+    guest_shots_fired = v_guest_shots,
+    host_intercepts = v_host_intercepts,
+    guest_intercepts = v_guest_intercepts,
+    total_turns = v_total_turns,
+    live_state = CASE
+      WHEN live_state IS NOT NULL THEN
+        live_state || jsonb_build_object(
+          'phase', 'finished',
+          'hostHp', v_host_hp,
+          'guestHp', v_guest_hp,
+          'hostShotsFired', v_host_shots,
+          'guestShotsFired', v_guest_shots,
+          'hostIntercepts', v_host_intercepts,
+          'guestIntercepts', v_guest_intercepts,
+          'totalTurns', v_total_turns,
+          'activeShot', NULL,
+          'winnerRole', CASE
+            WHEN p_winner_id = v_match.host_id THEN 'host'
+            WHEN p_winner_id = v_match.guest_id THEN 'guest'
+            ELSE NULL
+          END,
+          'finishReason', CASE
+            WHEN v_host_hp <= 0 OR v_guest_hp <= 0 THEN 'ship_sunk'
+            ELSE 'ammo_depleted'
+          END
+        )
+      ELSE live_state
+    END,
     completed_at = now()
   WHERE id = v_match.id
   RETURNING * INTO v_match;

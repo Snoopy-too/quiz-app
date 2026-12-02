@@ -279,10 +279,17 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   const isWatchingMyShot = isTorpedoInFlight && isMyTurnToAttack;
   const isDudLocked = dudCooldownRemainingMs > 0;
   const isFinished = battleState.phase === "finished";
+  const isDraw = isFinished && battleState.winnerRole === null;
   const didIWin = battleState.winnerRole === myRole;
+  const isAmmoDepleted =
+    battleState.finishReason === "ammo_depleted" || (isFinished && myHp > 0 && enemyHp > 0);
 
   const myShots = myRole === "host" ? battleState.hostShotsFired : battleState.guestShotsFired;
   const myIntercepts = myRole === "host" ? battleState.hostIntercepts : battleState.guestIntercepts;
+  const enemyIntercepts =
+    myRole === "host" ? battleState.guestIntercepts : battleState.hostIntercepts;
+  const wonByInterceptTiebreak = isAmmoDepleted && didIWin && myHp === enemyHp;
+  const lostByInterceptTiebreak = isAmmoDepleted && !didIWin && !isDraw && myHp === enemyHp;
   const myMissedWords = battleState.missedWords.filter((m) => m.defenderRole === myRole);
 
   const myIsTeal = myRole === "host";
@@ -706,28 +713,80 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
               <div className="text-center space-y-2">
                 <div
                   className={`mx-auto flex h-14 w-14 items-center justify-center rounded-full ${
-                    didIWin
-                      ? "bg-success-600/15 text-success-600"
-                      : "bg-brand-50 text-brand-700"
+                    isDraw
+                      ? "bg-warning-500/15 text-warning-500"
+                      : didIWin
+                        ? "bg-success-600/15 text-success-600"
+                        : "bg-brand-50 text-brand-700"
                   }`}
                 >
-                  <Trophy className="h-7 w-7" aria-hidden="true" />
+                  {isDraw ? (
+                    <Swords className="h-7 w-7" aria-hidden="true" />
+                  ) : (
+                    <Trophy className="h-7 w-7" aria-hidden="true" />
+                  )}
                 </div>
                 <h2 className="text-2xl font-black text-ink">
-                  {didIWin
-                    ? t("vocabBattle.summary.victory", "Victory!")
-                    : t("vocabBattle.summary.defeat", "Ship Sunk — Good Duel!")}
+                  {isDraw
+                    ? t("vocabBattle.summary.draw", "Draw — Even Match!")
+                    : wonByInterceptTiebreak
+                      ? t("vocabBattle.summary.victoryTiebreak", "Victory (Tie-Breaker)!")
+                      : didIWin
+                        ? t("vocabBattle.summary.victory", "Victory!")
+                        : isAmmoDepleted
+                          ? t("vocabBattle.summary.defeatAmmo", "Artillery Spent — Good Duel!")
+                          : t("vocabBattle.summary.defeat", "Ship Sunk — Good Duel!")}
                 </h2>
                 <p className="text-sm text-ink-muted">
-                  {didIWin
-                    ? t("vocabBattle.summary.victoryDesc", {
-                        name: enemyName,
-                        defaultValue: "You sank {{name}}'s battleship!",
+                  {isDraw
+                    ? t("vocabBattle.summary.drawDesc", {
+                        myHp,
+                        myIntercepts,
+                        defaultValue:
+                          "Artillery spent — both ships finished tied at {{myHp}} HP and {{myIntercepts}} intercepts!",
                       })
-                    : t("vocabBattle.summary.defeatDesc", {
-                        name: enemyName,
-                        defaultValue: "{{name}} sank your battleship. Ready for a rematch?",
-                      })}
+                    : wonByInterceptTiebreak
+                      ? t("vocabBattle.summary.victoryAmmoInterceptDesc", {
+                          myHp,
+                          myIntercepts,
+                          enemyIntercepts,
+                          defaultValue:
+                            "Artillery spent at {{myHp}} HP each — you won the tie-breaker with more intercepts ({{myIntercepts}} vs {{enemyIntercepts}})!",
+                        })
+                      : lostByInterceptTiebreak
+                        ? t("vocabBattle.summary.defeatAmmoInterceptDesc", {
+                            name: enemyName,
+                            myHp,
+                            myIntercepts,
+                            enemyIntercepts,
+                            defaultValue:
+                              "Artillery spent at {{myHp}} HP each — {{name}} won the tie-breaker with more intercepts ({{enemyIntercepts}} vs {{myIntercepts}}).",
+                          })
+                        : isAmmoDepleted && didIWin
+                          ? t("vocabBattle.summary.victoryAmmoHpDesc", {
+                              myHp,
+                              enemyHp,
+                              defaultValue:
+                                "Artillery spent — your ship finished with more HP ({{myHp}} vs {{enemyHp}})!",
+                            })
+                          : isAmmoDepleted
+                            ? t("vocabBattle.summary.defeatAmmoHpDesc", {
+                                name: enemyName,
+                                myHp,
+                                enemyHp,
+                                defaultValue:
+                                  "Artillery spent — {{name}} finished with more HP ({{enemyHp}} vs {{myHp}}).",
+                              })
+                            : didIWin
+                              ? t("vocabBattle.summary.victoryDesc", {
+                                  name: enemyName,
+                                  defaultValue: "You sank {{name}}'s battleship!",
+                                })
+                              : t("vocabBattle.summary.defeatDesc", {
+                                  name: enemyName,
+                                  defaultValue:
+                                    "{{name}} sank your battleship. Ready for a rematch?",
+                                })}
                 </p>
               </div>
 

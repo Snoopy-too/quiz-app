@@ -1195,8 +1195,16 @@
     "summary": {
       "victory": "勝利！",
       "defeat": "撃沈 — ナイスバトル！",
+      "draw": "引き分け — 互角の戦い！",
+      "defeatAmmo": "弾切れ — ナイスバトル！",
+      "victoryTiebreak": "勝利（迎撃数で優勢）！",
       "victoryDesc": "{{name}} の戦艦を撃沈しました！",
       "defeatDesc": "{{name}} に撃沈されました。もう一戦しますか？",
+      "victoryAmmoHpDesc": "弾切れ — 残りHPで勝利しました（{{myHp}} 対 {{enemyHp}}）！",
+      "defeatAmmoHpDesc": "弾切れ — {{name}} が残りHPで上回りました（{{enemyHp}} 対 {{myHp}}）。",
+      "victoryAmmoInterceptDesc": "残りHP {{myHp}} で同点 — 迎撃数で勝利しました（{{myIntercepts}} 対 {{enemyIntercepts}}）！",
+      "defeatAmmoInterceptDesc": "残りHP {{myHp}} で同点 — {{name}} が迎撃数で上回りました（{{enemyIntercepts}} 対 {{myIntercepts}}）。",
+      "drawDesc": "弾切れ — 残りHP {{myHp}}・迎撃数 {{myIntercepts}} で引き分けでした！",
       "hpLeft": "残りHP",
       "intercepts": "迎撃数",
       "shotsFired": "発射数",
@@ -1222,7 +1230,8 @@
       "matchesCol": "対戦数",
       "winsCol": "勝利数",
       "interceptsCol": "迎撃数",
-      "recentMatchesTitle": "最近の対戦"
+      "recentMatchesTitle": "最近の対戦",
+      "drawBadge": "引き分け"
     },
     "results": {
       "noHistoryTitle": "完了したボキャブバトルはまだありません",
@@ -1231,6 +1240,7 @@
       "matchHistoryTitle": "ボキャブバトル履歴",
       "wonBadge": "勝利",
       "lostBadge": "敗北",
+      "drawBadge": "引き分け",
       "missedCountBadge": "{{count}} 語ミス",
       "perfectDefense": "ミスなし"
     },

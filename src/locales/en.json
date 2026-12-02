@@ -1195,8 +1195,16 @@
     "summary": {
       "victory": "Victory!",
       "defeat": "Ship Sunk — Good Duel!",
+      "draw": "Draw — Even Match!",
+      "defeatAmmo": "Artillery Spent — Good Duel!",
+      "victoryTiebreak": "Victory (Tie-Breaker)!",
       "victoryDesc": "You sank {{name}}'s battleship!",
       "defeatDesc": "{{name}} sank your battleship. Ready for a rematch?",
+      "victoryAmmoHpDesc": "Artillery spent — your ship finished with more HP ({{myHp}} vs {{enemyHp}})!",
+      "defeatAmmoHpDesc": "Artillery spent — {{name}} finished with more HP ({{enemyHp}} vs {{myHp}}).",
+      "victoryAmmoInterceptDesc": "Artillery spent at {{myHp}} HP each — you won the tie-breaker with more intercepts ({{myIntercepts}} vs {{enemyIntercepts}})!",
+      "defeatAmmoInterceptDesc": "Artillery spent at {{myHp}} HP each — {{name}} won the tie-breaker with more intercepts ({{enemyIntercepts}} vs {{myIntercepts}}).",
+      "drawDesc": "Artillery spent — both ships finished tied at {{myHp}} HP and {{myIntercepts}} intercepts!",
       "hpLeft": "HP left",
       "intercepts": "Intercepts",
       "shotsFired": "Shots fired",
@@ -1222,7 +1230,8 @@
       "matchesCol": "Matches",
       "winsCol": "Wins",
       "interceptsCol": "Intercepts",
-      "recentMatchesTitle": "Recent Matches"
+      "recentMatchesTitle": "Recent Matches",
+      "drawBadge": "Draw"
     },
     "results": {
       "noHistoryTitle": "No Vocab Battles completed yet",
@@ -1231,6 +1240,7 @@
       "matchHistoryTitle": "Vocab Battle History",
       "wonBadge": "Win",
       "lostBadge": "Loss",
+      "drawBadge": "Draw",
       "missedCountBadge": "{{count}} missed",
       "perfectDefense": "0 missed"
     },

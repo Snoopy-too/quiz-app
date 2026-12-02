@@ -109,11 +109,28 @@ export function createInitialBattleState(params: {
     lastMissedPair: null,
     missedWords: [],
     winnerRole: null,
+    finishReason: null,
   };
 }
 
-function restockIfEmpty(ammoIds: string[], allItems: readonly VocabPair[]): string[] {
-  return ammoIds.length > 0 ? ammoIds : allItems.map((item) => item.id);
+/**
+ * Determines the winner when a match ends due to artillery depletion
+ * (neither ship reached 0 HP):
+ * 1. Higher remaining HP wins.
+ * 2. If tied on HP, higher total intercepts wins.
+ * 3. If still tied, returns null (Draw).
+ */
+export function resolveAmmoDepletedWinner(params: {
+  hostHp: number;
+  guestHp: number;
+  hostIntercepts: number;
+  guestIntercepts: number;
+}): PlayerRole | null {
+  if (params.hostHp > params.guestHp) return "host";
+  if (params.guestHp > params.hostHp) return "guest";
+  if (params.hostIntercepts > params.guestIntercepts) return "host";
+  if (params.guestIntercepts > params.hostIntercepts) return "guest";
+  return null;
 }
 
 export function launchTorpedo(
@@ -215,19 +232,40 @@ export function applyDudTap(
   };
 }
 
-export function applyInterceptSuccess(
-  state: LiveBattleState,
-  items: readonly VocabPair[],
-): LiveBattleState {
+export function applyInterceptSuccess(state: LiveBattleState): LiveBattleState {
   if (state.phase !== "torpedo_in_flight" || !state.activeShot) {
     return state;
   }
 
   const defenderRole = getOtherRole(state.attackerRole);
-  const nextHostAmmo =
-    defenderRole === "host" ? restockIfEmpty(state.hostAmmoIds, items) : state.hostAmmoIds;
-  const nextGuestAmmo =
-    defenderRole === "guest" ? restockIfEmpty(state.guestAmmoIds, items) : state.guestAmmoIds;
+  const nextHostIntercepts =
+    defenderRole === "host" ? state.hostIntercepts + 1 : state.hostIntercepts;
+  const nextGuestIntercepts =
+    defenderRole === "guest" ? state.guestIntercepts + 1 : state.guestIntercepts;
+  const nextAttackerAmmo = defenderRole === "host" ? state.hostAmmoIds : state.guestAmmoIds;
+
+  if (nextAttackerAmmo.length === 0) {
+    return {
+      ...state,
+      seq: state.seq + 1,
+      phase: "finished",
+      attackerRole: defenderRole,
+      attackerStreak: 0,
+      turnSwitchedByStreakCap: false,
+      hostIntercepts: nextHostIntercepts,
+      guestIntercepts: nextGuestIntercepts,
+      totalTurns: state.totalTurns + 1,
+      activeShot: null,
+      lastMissedPair: null,
+      winnerRole: resolveAmmoDepletedWinner({
+        hostHp: state.hostHp,
+        guestHp: state.guestHp,
+        hostIntercepts: nextHostIntercepts,
+        guestIntercepts: nextGuestIntercepts,
+      }),
+      finishReason: "ammo_depleted",
+    };
+  }
 
   return {
     ...state,
@@ -236,10 +274,8 @@ export function applyInterceptSuccess(
     attackerRole: defenderRole,
     attackerStreak: 0,
     turnSwitchedByStreakCap: false,
-    hostAmmoIds: nextHostAmmo,
-    guestAmmoIds: nextGuestAmmo,
-    hostIntercepts: defenderRole === "host" ? state.hostIntercepts + 1 : state.hostIntercepts,
-    guestIntercepts: defenderRole === "guest" ? state.guestIntercepts + 1 : state.guestIntercepts,
+    hostIntercepts: nextHostIntercepts,
+    guestIntercepts: nextGuestIntercepts,
     totalTurns: state.totalTurns + 1,
     activeShot: null,
     lastMissedPair: null,
@@ -248,7 +284,6 @@ export function applyInterceptSuccess(
 
 export function applyTorpedoImpact(
   state: LiveBattleState,
-  items: readonly VocabPair[],
   overrideDudAttempts?: number,
 ): LiveBattleState {
   if (state.phase !== "torpedo_in_flight" || !state.activeShot) {
@@ -284,6 +319,7 @@ export function applyTorpedoImpact(
       lastMissedPair: missedRecord,
       missedWords: nextMissedWords,
       winnerRole: attackerRole,
+      finishReason: "ship_sunk",
       turnSwitchedByStreakCap: false,
     };
   }
@@ -292,11 +328,31 @@ export function applyTorpedoImpact(
   const reachedCap = nextStreak >= MAX_CONSECUTIVE_SHOTS;
   const nextAttackerRole = reachedCap ? defenderRole : attackerRole;
   const finalStreak = reachedCap ? 0 : nextStreak;
+  const nextAttackerAmmo = nextAttackerRole === "host" ? state.hostAmmoIds : state.guestAmmoIds;
 
-  const nextHostAmmo =
-    nextAttackerRole === "host" ? restockIfEmpty(state.hostAmmoIds, items) : state.hostAmmoIds;
-  const nextGuestAmmo =
-    nextAttackerRole === "guest" ? restockIfEmpty(state.guestAmmoIds, items) : state.guestAmmoIds;
+  if (nextAttackerAmmo.length === 0) {
+    return {
+      ...state,
+      seq: state.seq + 1,
+      phase: "finished",
+      attackerRole: nextAttackerRole,
+      attackerStreak: finalStreak,
+      turnSwitchedByStreakCap: reachedCap,
+      hostHp: nextHostHp,
+      guestHp: nextGuestHp,
+      totalTurns: state.totalTurns + 1,
+      activeShot: null,
+      lastMissedPair: missedRecord,
+      missedWords: nextMissedWords,
+      winnerRole: resolveAmmoDepletedWinner({
+        hostHp: nextHostHp,
+        guestHp: nextGuestHp,
+        hostIntercepts: state.hostIntercepts,
+        guestIntercepts: state.guestIntercepts,
+      }),
+      finishReason: "ammo_depleted",
+    };
+  }
 
   return {
     ...state,
@@ -307,8 +363,6 @@ export function applyTorpedoImpact(
     turnSwitchedByStreakCap: reachedCap,
     hostHp: nextHostHp,
     guestHp: nextGuestHp,
-    hostAmmoIds: nextHostAmmo,
-    guestAmmoIds: nextGuestAmmo,
     totalTurns: state.totalTurns + 1,
     activeShot: null,
     lastMissedPair: missedRecord,

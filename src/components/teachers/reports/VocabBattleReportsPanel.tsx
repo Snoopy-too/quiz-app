@@ -302,12 +302,13 @@ export default function VocabBattleReportsPanel({ teacherId }: VocabBattleReport
           </CardHeader>
           <div className="max-h-80 divide-y divide-line overflow-y-auto">
             {report.matches.slice(0, 20).map((m) => {
+              const isDraw = m.winner_id === null;
               const winnerName =
                 m.winner_id === m.host_id
                   ? m.host_name
                   : m.winner_id === m.guest_id
                     ? (m.guest_name ?? "Guest")
-                    : "—";
+                    : t("vocabBattle.reports.drawBadge", "Draw");
               return (
                 <div key={m.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
                   <div className="min-w-0">
@@ -319,7 +320,7 @@ export default function VocabBattleReportsPanel({ teacherId }: VocabBattleReport
                       {m.completed_at ? new Date(m.completed_at).toLocaleDateString() : ""}
                     </p>
                   </div>
-                  <Badge variant="success" className="shrink-0">
+                  <Badge variant={isDraw ? "neutral" : "success"} className="shrink-0">
                     {winnerName}
                   </Badge>
                 </div>
