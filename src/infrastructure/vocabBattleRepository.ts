@@ -1,5 +1,6 @@
 import { supabase } from "../supabaseClient";
 import type { Database, Json } from "./database.types";
+import { broadcastTeacherBattleSettingsChanged } from "./vocabBattleRealtime";
 import {
   BattleSettingsSnapshotSchema,
   LiveBattleStateSchema,
@@ -306,6 +307,7 @@ export async function upsertTeacherBattleSettings(
     .single();
 
   if (error) throw error;
+  void broadcastTeacherBattleSettingsChanged(teacherId);
   return mapTeacherSettingsRow(data);
 }
 

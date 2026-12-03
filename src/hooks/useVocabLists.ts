@@ -9,6 +9,7 @@ import {
   updateVocabList,
   upsertTeacherBattleSettings,
 } from "../infrastructure/vocabBattleRepository";
+import { broadcastTeacherBattleSettingsChanged } from "../infrastructure/vocabBattleRealtime";
 import type {
   StudyModeId,
   TeacherBattleSettingsRecord,
@@ -171,12 +172,15 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
       try {
         const updated = await updateVocabList({ listId, input });
         setMyLists((prev) => prev.map((item) => (item.id === listId ? updated : item)));
+        if (teacherId && settings.active_vocab_list_id === listId) {
+          void broadcastTeacherBattleSettingsChanged(teacherId);
+        }
         return updated;
       } finally {
         setMutatingList(false);
       }
     },
-    [],
+    [teacherId, settings.active_vocab_list_id],
   );
 
   const removeList = useCallback(
@@ -188,12 +192,15 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
         if (settings.active_vocab_list_id === listId) {
           setSettings((prev) => ({ ...prev, active_vocab_list_id: null }));
           setSavedSettings((prev) => ({ ...prev, active_vocab_list_id: null }));
+          if (teacherId) {
+            void broadcastTeacherBattleSettingsChanged(teacherId);
+          }
         }
       } finally {
         setMutatingList(false);
       }
     },
-    [settings.active_vocab_list_id],
+    [teacherId, settings.active_vocab_list_id],
   );
 
   const importFromSchool = useCallback(

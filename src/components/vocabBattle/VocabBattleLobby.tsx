@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import {
@@ -35,6 +35,7 @@ import {
   joinBattleMatch,
   type ActiveTeacherBattlePreview,
 } from "../../infrastructure/vocabBattleRepository";
+import { subscribeTeacherBattleSettings } from "../../infrastructure/vocabBattleRealtime";
 import { BattlePinSchema } from "../../schemas/vocabBattle";
 import type { VocabBattleMatchRecord } from "../../domain/vocabBattle/types";
 
@@ -67,6 +68,7 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
   const [preview, setPreview] = useState<ActiveTeacherBattlePreview | null>(null);
   const [activeMatch, setActiveMatch] = useState<VocabBattleMatchRecord | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [joining, setJoining] = useState(false);
   const [pinInput, setPinInput] = useState("");
@@ -74,10 +76,45 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
 
   const studentId = student?.id;
   const teacherId = student?.teacher_id;
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refreshLobby = useCallback(async () => {
+    if (!studentId) return;
+    const seq = ++requestSeqRef.current;
+    try {
+      const [teacherPreview, ongoing] = await Promise.all([
+        fetchActiveTeacherBattlePreview(teacherId),
+        fetchStudentActiveBattleMatch(studentId),
+      ]);
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setPreview(teacherPreview);
+      setActiveMatch(ongoing);
+    } catch (err) {
+      console.warn("[VocabBattleLobby] Load error:", err);
+    }
+  }, [studentId, teacherId]);
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshLobby();
+    } finally {
+      if (mountedRef.current) setRefreshing(false);
+    }
+  };
 
   useEffect(() => {
     if (!studentId) return;
     let cancelled = false;
+    const seq = ++requestSeqRef.current;
 
     const run = async () => {
       try {
@@ -85,21 +122,58 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
           fetchActiveTeacherBattlePreview(teacherId),
           fetchStudentActiveBattleMatch(studentId),
         ]);
-        if (cancelled) return;
+        if (cancelled || seq !== requestSeqRef.current) return;
         setPreview(teacherPreview);
         setActiveMatch(ongoing);
       } catch (err) {
         console.warn("[VocabBattleLobby] Load error:", err);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && seq === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     };
 
-    run();
+    void run();
     return () => {
       cancelled = true;
     };
   }, [studentId, teacherId]);
+
+  // Live updates when the teacher changes the active list or battle settings
+  useEffect(() => {
+    if (!studentId || !teacherId) return;
+
+    const unsubscribe = subscribeTeacherBattleSettings({
+      teacherId,
+      onSettingsUpdated: () => {
+        void refreshLobby();
+      },
+    });
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshLobby();
+      }
+    };
+
+    window.addEventListener("focus", handleFocusOrVisible);
+    document.addEventListener("visibilitychange", handleFocusOrVisible);
+
+    // Gentle fallback poll while visible in case a WebSocket briefly drops on iPad/mobile
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshLobby();
+      }
+    }, 15_000);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", handleFocusOrVisible);
+      document.removeEventListener("visibilitychange", handleFocusOrVisible);
+      window.clearInterval(pollTimer);
+    };
+  }, [studentId, teacherId, refreshLobby]);
 
   const handleCreateMatch = async () => {
     if (creating) return;
@@ -240,6 +314,16 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
                   </span>
                 </div>
               </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="shrink-0 self-start sm:self-center"
+                loading={refreshing}
+                onClick={() => void handleManualRefresh()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                {t("common.refresh", "Refresh")}
+              </Button>
             </CardBody>
           </Card>
         ) : (
@@ -250,6 +334,10 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
               "vocabBattle.lobby.noDeckDesc",
               "Your teacher has not selected an active Vocab Battle word list yet. You can still join a classmate's code if they created one.",
             )}
+            primaryAction={{
+              label: t("common.refresh", "Refresh"),
+              onClick: () => void handleManualRefresh(),
+            }}
           />
         )}
 

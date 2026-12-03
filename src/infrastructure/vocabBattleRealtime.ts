@@ -80,3 +80,72 @@ export function subscribeVocabBattleChannel(
     },
   };
 }
+
+/**
+ * Broadcasts a lightweight signal so students waiting in the Vocab Battle lobby
+ * immediately re-fetch their teacher's active deck and battle rules.
+ */
+export async function broadcastTeacherBattleSettingsChanged(teacherId: string): Promise<void> {
+  if (!teacherId) return;
+
+  const channel: RealtimeChannel = supabase.channel(`vocab-battle-settings:${teacherId}`, {
+    config: {
+      broadcast: { ack: true, self: false },
+    },
+  });
+
+  try {
+    await new Promise<void>((resolve) => {
+      const timeout = window.setTimeout(() => resolve(), 3000);
+      channel.subscribe(async (status) => {
+        if (status === "SUBSCRIBED") {
+          window.clearTimeout(timeout);
+          try {
+            await channel.send({
+              type: "broadcast",
+              event: "settings_updated",
+              payload: { teacherId, updatedAt: Date.now() },
+            });
+          } catch {
+            // Best-effort broadcast
+          }
+          resolve();
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          window.clearTimeout(timeout);
+          resolve();
+        }
+      });
+    });
+  } finally {
+    await supabase.removeChannel(channel).catch(() => {
+      // Ignore teardown error
+    });
+  }
+}
+
+/**
+ * Subscribes a student's Vocab Battle lobby to live teacher deck/setting updates.
+ */
+export function subscribeTeacherBattleSettings(options: {
+  teacherId: string;
+  onSettingsUpdated: () => void;
+}): () => void {
+  const channel: RealtimeChannel = supabase.channel(
+    `vocab-battle-settings:${options.teacherId}`,
+    {
+      config: {
+        broadcast: { self: false },
+      },
+    },
+  );
+
+  channel
+    .on("broadcast", { event: "settings_updated" }, () => {
+      options.onSettingsUpdated();
+    })
+    .subscribe();
+
+  return () => {
+    void supabase.removeChannel(channel);
+  };
+}
