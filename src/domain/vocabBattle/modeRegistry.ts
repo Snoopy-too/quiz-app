@@ -1,6 +1,6 @@
 import type { StudyModeDefinition, StudyModeId } from "./types";
 
-export const DEFENSE_OPTION_PRESETS = [5, 10, 12, 15, 0] as const;
+export const DEFENSE_OPTION_PRESETS = [6, 8, 10, 12, 14, 0] as const;
 
 export const STUDY_MODES: Record<StudyModeId, StudyModeDefinition> = {
   battleship: {

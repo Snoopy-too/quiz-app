@@ -24,11 +24,11 @@ function makePairs(count: number): VocabPair[] {
 
 describe("vocabBattle engine", () => {
   describe("buildDefenseOptions", () => {
-    it("returns exact preset counts (5, 10, 12, 15) and always includes the target", () => {
+    it("returns exact preset counts (6, 8, 10, 12, 14) and always includes the target", () => {
       const items = makePairs(50);
       const targetId = "p-17";
 
-      for (const preset of [5, 10, 12, 15]) {
+      for (const preset of [6, 8, 10, 12, 14]) {
         const options = buildDefenseOptions(items, targetId, preset);
         expect(options).toHaveLength(preset);
         expect(options.some((o) => o.id === targetId)).toBe(true);
