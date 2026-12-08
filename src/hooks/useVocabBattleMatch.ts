@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DUD_COOLDOWN_MS,
   LEARNING_PAUSE_MS,
+  SHIP_SINKING_DURATION_MS,
   applyDudTap,
   applyInterceptSuccess,
   applyTorpedoImpact,
@@ -55,6 +56,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     requesterName: string;
   } | null>(null);
   const [partnerLeftName, setPartnerLeftName] = useState<string | null>(null);
+  const [isSinkingCinematic, setIsSinkingCinematic] = useState(false);
 
   const matchRef = useRef<VocabBattleMatchRecord | null>(null);
   const stateRef = useRef<LiveBattleState | null>(null);
@@ -62,6 +64,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
   const shotLaunchedPerfMsRef = useRef<number>(0);
   const learningTimerRef = useRef<number | null>(null);
   const impactWatchdogRef = useRef<number | null>(null);
+  const sinkingTimerRef = useRef<number | null>(null);
   const sceneListenerRef = useRef<((effect: BattleSceneEffect) => void) | null>(null);
   const completedSentRef = useRef<boolean>(false);
   const onRematchNavRef = useRef(onRematchNavigate);
@@ -102,6 +105,21 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       window.clearTimeout(impactWatchdogRef.current);
       impactWatchdogRef.current = null;
     }
+    if (sinkingTimerRef.current !== null) {
+      window.clearTimeout(sinkingTimerRef.current);
+      sinkingTimerRef.current = null;
+    }
+  }, []);
+
+  const startSinkingCinematic = useCallback(() => {
+    if (sinkingTimerRef.current !== null) {
+      window.clearTimeout(sinkingTimerRef.current);
+    }
+    setIsSinkingCinematic(true);
+    sinkingTimerRef.current = window.setTimeout(() => {
+      sinkingTimerRef.current = null;
+      setIsSinkingCinematic(false);
+    }, SHIP_SINKING_DURATION_MS);
   }, []);
 
   const updateBattleState = useCallback((next: LiveBattleState) => {
@@ -186,6 +204,9 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
 
       if (nextState.phase === "finished") {
         persistCompletion(curMatch, nextState);
+        if (nextState.finishReason === "ship_sunk") {
+          startSinkingCinematic();
+        }
       } else {
         if (myRoleRef.current === getOtherRole(nextState.attackerRole) || myRoleRef.current === "host") {
           checkpointBattleMatchState(curMatch.id, nextState);
@@ -193,7 +214,14 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         scheduleLearningPauseEnd(nextState.seq);
       }
     },
-    [clearTurnTimers, emitSceneEffect, persistCompletion, scheduleLearningPauseEnd, updateBattleState],
+    [
+      clearTurnTimers,
+      emitSceneEffect,
+      persistCompletion,
+      scheduleLearningPauseEnd,
+      startSinkingCinematic,
+      updateBattleState,
+    ],
   );
 
   const scheduleShotTimers = useCallback(
@@ -233,6 +261,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         setMatch(fetched);
         setRestartOffer(null);
         setPartnerLeftName(null);
+        setIsSinkingCinematic(false);
 
         if (fetched.status === "completed") {
           completedSentRef.current = true;
@@ -302,11 +331,20 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         if (sanitizedState.phase === "learning_pause" && fetched.status === "active") {
           scheduleLearningPauseEnd(sanitizedState.seq);
         }
+        const instantSinkRole: PlayerRole | null =
+          fetched.status === "completed" && sanitizedState.finishReason === "ship_sunk"
+            ? sanitizedState.hostHp <= 0
+              ? "host"
+              : sanitizedState.guestHp <= 0
+                ? "guest"
+                : null
+            : null;
         emitSceneEffect({
           kind: "reset",
           hostHp: sanitizedState.hostHp,
           guestHp: sanitizedState.guestHp,
           maxHp: fetched.settings_snapshot.shipHealth,
+          instantSinkRole,
         });
       } catch (err) {
         if (!cancelled) {
@@ -382,6 +420,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       }
 
       if (event.type === "rematch_created") {
+        clearTurnTimers();
+        setIsSinkingCinematic(false);
         setRestartOffer(null);
         onRematchNavRef.current(event.nextMatchId);
         return;
@@ -402,6 +442,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
 
       if (event.type === "match_ended") {
         clearTurnTimers();
+        setIsSinkingCinematic(false);
         setRestartOffer(null);
         setPartnerLeftName(event.leaverName);
         if (curMatch) {
@@ -451,6 +492,20 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
             scheduleShotTimers(shot.shotId, remainingMs, defenderIsMe);
           } else if (event.state.phase === "learning_pause") {
             scheduleLearningPauseEnd(event.state.seq);
+          } else if (
+            curState.phase !== "finished" &&
+            event.state.phase === "finished" &&
+            event.state.finishReason === "ship_sunk"
+          ) {
+            clearTurnTimers();
+            const sunkRole: PlayerRole = event.state.hostHp <= 0 ? "host" : "guest";
+            emitSceneEffect({
+              kind: "impact",
+              shotId: `sync-sink-${event.state.seq}`,
+              defenderRole: sunkRole,
+              sunk: true,
+            });
+            startSinkingCinematic();
           }
         }
         return;
@@ -586,6 +641,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     persistCompletion,
     scheduleLearningPauseEnd,
     scheduleShotTimers,
+    startSinkingCinematic,
     triggerTorpedoImpact,
     updateBattleState,
   ]);
@@ -884,6 +940,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     creatingRematch,
     restartOffer,
     partnerLeftName,
+    isSinkingCinematic,
     activeDefensePairs,
     itemsById,
     fireTorpedo,

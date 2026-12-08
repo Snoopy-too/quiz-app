@@ -1190,7 +1190,14 @@
       "braceForImpact": "防御待機中",
       "opponentChoosing": "{{name}} が発射する単語を選んでいます。",
       "mainMenu": "メインメニューへ戻る",
-      "partnerLeftDesc": "{{name}} が対戦を退出しました。"
+      "partnerLeftDesc": "{{name}} が対戦を退出しました。",
+      "enemyShipSinking": "{{name}} の戦艦が沈没中！",
+      "yourShipSinking": "あなたの戦艦が沈没中！",
+      "finalBlowBadge": "致命打 — 戦艦撃沈！",
+      "hullBreachedBadge": "船体大破 — 沈没中！",
+      "sinkingEnemyTitle": "{{name}} の戦艦が海に沈んでいます！",
+      "sinkingSelfTitle": "あなたの戦艦が海に沈んでいます！",
+      "decisiveWordLabel": "決め手となった単語"
     },
     "summary": {
       "victory": "勝利！",

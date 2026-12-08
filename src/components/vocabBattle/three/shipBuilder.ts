@@ -9,6 +9,9 @@ export interface BattleshipRig {
   triggerHitFlash: () => void;
   triggerFireRecoil: (targetWorldPos?: THREE.Vector3) => void;
   startSinking: () => void;
+  setSunkImmediately: () => void;
+  getSinkProgress: () => number;
+  getWorldPosition: (out: THREE.Vector3) => THREE.Vector3;
   resetShip: () => void;
   getMuzzleWorldPosition: (out: THREE.Vector3) => THREE.Vector3;
   getDeckInterceptOrigin: (out: THREE.Vector3) => THREE.Vector3;
@@ -588,11 +591,15 @@ export function createBattleship(options: {
   damageGlowLight.position.set(0, 2.5, 1.1);
   root.add(damageGlowLight);
 
+  const SINK_DURATION_SEC = 3.5;
+
   let damageRatio = 0;
   let hitFlashTimer = 0;
   let recoilTimer = 0;
   let targetTurretYaw = 0;
+  let radarAngle = 0;
   let sinking = false;
+  let sinkElapsedSec = 0;
   let sinkProgress = 0;
 
   const tmpLocalTarget = new THREE.Vector3();
@@ -603,11 +610,18 @@ export function createBattleship(options: {
     const waveRight = getWaveHeight(options.x + 1.5, options.z, timeSec);
 
     if (sinking) {
-      sinkProgress = Math.min(1, sinkProgress + dtSec * 0.42);
-      vessel.position.y = waveY - sinkProgress * 4.8;
-      vessel.rotation.x = -sinkProgress * 0.58;
-      vessel.rotation.z = sinkProgress * 0.5;
-      wakeMat.opacity = Math.max(0, 0.85 * (1 - sinkProgress * 2));
+      sinkElapsedSec += dtSec;
+      sinkProgress = Math.min(1, sinkElapsedSec / SINK_DURATION_SEC);
+      const drop = 7.2 * Math.pow(sinkProgress, 1.75);
+      const shudder = Math.sin(sinkElapsedSec * 24) * Math.max(0, 1 - sinkProgress * 2.5) * 0.035;
+      const pitchEase = 1 - Math.pow(1 - Math.min(1, sinkProgress * 1.15), 2.2);
+      const rollDir = isOwn ? 1 : -1;
+      const rollEase = 1 - Math.pow(1 - Math.min(1, sinkProgress * 1.3), 2.0);
+
+      vessel.position.y = waveY - drop;
+      vessel.rotation.x = -0.68 * pitchEase + shudder;
+      vessel.rotation.z = rollDir * (0.14 + 0.48 * rollEase) + shudder * 1.2;
+      wakeMat.opacity = Math.max(0, 0.85 * (1 - sinkProgress * 2.4));
     } else {
       vessel.position.y = waveY - damageRatio * 0.32;
       const pitch = Math.atan2(waveAhead - waveY, 2.0) * 0.35;
@@ -630,11 +644,20 @@ export function createBattleship(options: {
       wakePosAttr.needsUpdate = true;
     }
 
-    // Radar spin & 3-segment pennant wave
-    radarBar.rotation.y = timeSec * 1.55;
+    // Radar spin & 3-segment pennant wave (power fails and wind resistance drops as ship sinks)
+    radarAngle += dtSec * 1.55 * (sinking ? Math.max(0, 1 - sinkProgress * 1.8) : 1);
+    radarBar.rotation.y = radarAngle;
+    const pennantDampen = sinking ? Math.max(0, 1 - sinkProgress) : 1;
     for (let i = 0; i < pennantSegments.length; i++) {
-      pennantSegments[i].rotation.y = Math.sin(timeSec * 6.8 - i * 0.9) * (0.14 + i * 0.1);
+      pennantSegments[i].rotation.y =
+        Math.sin(timeSec * 6.8 - i * 0.9) * (0.14 + i * 0.1) * pennantDampen;
     }
+
+    const navLightIntensity = sinking
+      ? 1.4 * (1 - THREE.MathUtils.smoothstep(sinkProgress, 0.3, 0.65))
+      : 1.4;
+    portLightMat.emissiveIntensity = navLightIntensity;
+    starboardLightMat.emissiveIntensity = navLightIntensity;
 
     // Smooth turret slew & fire recoil
     foreTurret.turretHead.rotation.y = THREE.MathUtils.lerp(
@@ -666,22 +689,30 @@ export function createBattleship(options: {
       hullMat.emissiveIntensity = 0;
     }
 
-    // Continuous smooth rising smoke plume (never a lone floating blob)
+    // Continuous smooth rising smoke plume (never a lone floating blob; hands off cleanly to world-space smoke)
+    const effectiveDamage = sinking ? 1 : damageRatio;
+    const deckSmokeFade = sinking
+      ? Math.max(0, 1 - Math.max(0, (sinkProgress - 0.3) / 0.35))
+      : 1;
     const activePuffs =
-      damageRatio > 0 && !sinking ? Math.max(4, Math.round(damageRatio * smokePuffs.length)) : 0;
+      effectiveDamage > 0 && deckSmokeFade > 0.01
+        ? Math.max(4, Math.round(effectiveDamage * smokePuffs.length))
+        : 0;
     for (let i = 0; i < smokePuffs.length; i++) {
       const p = smokePuffs[i];
       if (i < activePuffs) {
         p.mesh.visible = true;
-        p.phase = (p.phase + dtSec * 0.42) % 1;
-        const alpha = Math.sin(p.phase * Math.PI) * (0.4 + damageRatio * 0.32);
+        p.phase = (p.phase + dtSec * (sinking ? 0.58 : 0.42)) % 1;
+        const alpha =
+          Math.sin(p.phase * Math.PI) * (0.4 + effectiveDamage * 0.32) * deckSmokeFade;
         p.mat.opacity = Math.max(0, alpha);
+        const smokeBaseY = sinking ? Math.max(0.25, 2.75 - sinkProgress * 3.8) : 2.75;
         p.mesh.position.set(
           p.driftX * p.phase + Math.sin(p.phase * 5 + i) * 0.18,
-          2.75 + p.phase * 3.9,
+          smokeBaseY + p.phase * 3.9,
           1.25 + p.phase * p.driftZ,
         );
-        const s = 0.42 + p.phase * (1.25 + damageRatio * 0.55);
+        const s = 0.42 + p.phase * (1.25 + effectiveDamage * 0.55);
         p.mesh.scale.setScalar(s);
         p.mesh.rotation.y = timeSec * 0.6 + i;
       } else {
@@ -689,24 +720,28 @@ export function createBattleship(options: {
       }
     }
 
-    // Flickering deck fire & embers when heavily damaged
-    const showFire = damageRatio >= 0.38 && !sinking;
+    // Flickering deck fire & embers when heavily damaged (quenches as water swamps deck)
+    const deckFireFade = sinking ? Math.max(0, 1 - sinkProgress / 0.48) : 1;
+    const showFire = effectiveDamage >= 0.38 && deckFireFade > 0.01;
     if (showFire) {
       damageGlowLight.intensity =
-        (1.1 + Math.sin(timeSec * 14) * 0.45) * THREE.MathUtils.clamp((damageRatio - 0.3) * 1.6, 0, 1.4);
-      const activeEmbers = Math.ceil(damageRatio * emberPuffs.length);
+        (1.1 + Math.sin(timeSec * 14) * 0.45) *
+        THREE.MathUtils.clamp((effectiveDamage - 0.3) * 1.6, 0, 1.4) *
+        deckFireFade;
+      const activeEmbers = Math.ceil(effectiveDamage * emberPuffs.length);
       for (let i = 0; i < emberPuffs.length; i++) {
         const e = emberPuffs[i];
         if (i < activeEmbers) {
           e.mesh.visible = true;
           e.phase = (e.phase + dtSec * 1.35) % 1;
-          e.mat.opacity = Math.sin(e.phase * Math.PI) * 0.92;
+          e.mat.opacity = Math.sin(e.phase * Math.PI) * 0.92 * deckFireFade;
+          const emberBaseY = sinking ? Math.max(0.15, 2.25 - sinkProgress * 3.5) : 2.25;
           e.mesh.position.set(
             e.baseX + Math.sin(timeSec * 7 + i) * 0.12,
-            2.25 + e.phase * 1.65,
+            emberBaseY + e.phase * 1.65,
             e.baseZ + e.phase * 0.3,
           );
-          e.mesh.scale.setScalar((0.55 + (1 - e.phase) * 0.65) * (0.7 + damageRatio * 0.4));
+          e.mesh.scale.setScalar((0.55 + (1 - e.phase) * 0.65) * (0.7 + effectiveDamage * 0.4));
         } else {
           e.mesh.visible = false;
         }
@@ -772,15 +807,38 @@ export function createBattleship(options: {
     },
     startSinking: () => {
       sinking = true;
+      sinkElapsedSec = 0;
       sinkProgress = 0;
     },
+    setSunkImmediately: () => {
+      if (sinking) return;
+      sinking = true;
+      sinkElapsedSec = SINK_DURATION_SEC;
+      sinkProgress = 1;
+      vessel.position.y = -7.2;
+      vessel.rotation.set(-0.68, 0, (isOwn ? 1 : -1) * 0.62);
+      wakeMat.opacity = 0;
+      portLightMat.emissiveIntensity = 0;
+      starboardLightMat.emissiveIntensity = 0;
+      damageGlowLight.intensity = 0;
+      for (const p of smokePuffs) {
+        p.mesh.visible = false;
+      }
+      for (const e of emberPuffs) {
+        e.mesh.visible = false;
+      }
+    },
+    getSinkProgress: () => sinkProgress,
+    getWorldPosition: (out: THREE.Vector3) => out.set(options.x, 0, options.z),
     resetShip: () => {
       sinking = false;
+      sinkElapsedSec = 0;
       sinkProgress = 0;
       damageRatio = 0;
       hitFlashTimer = 0;
       recoilTimer = 0;
       targetTurretYaw = 0;
+      radarAngle = 0;
       foreTurret.turretHead.rotation.y = 0;
       foreTurret.barrelsGroup.position.z = 0;
       foreTurret.muzzleFlash.visible = false;
@@ -788,6 +846,8 @@ export function createBattleship(options: {
       vessel.rotation.set(0, 0, 0);
       hullMat.emissiveIntensity = 0;
       damageGlowLight.intensity = 0;
+      portLightMat.emissiveIntensity = 1.4;
+      starboardLightMat.emissiveIntensity = 1.4;
       wakeMat.opacity = 0.85;
     },
     getMuzzleWorldPosition: (out: THREE.Vector3) => {

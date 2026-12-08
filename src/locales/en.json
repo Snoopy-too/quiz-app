@@ -1190,7 +1190,14 @@
       "braceForImpact": "Stand By — Defense Deck",
       "opponentChoosing": "{{name}} is choosing a vocabulary torpedo to fire at you.",
       "mainMenu": "Return to Main Menu",
-      "partnerLeftDesc": "{{name}} left the battle."
+      "partnerLeftDesc": "{{name}} left the battle.",
+      "enemyShipSinking": "{{name}}'s battleship is sinking!",
+      "yourShipSinking": "Your battleship is going down!",
+      "finalBlowBadge": "Direct Hit — Battleship Sunk!",
+      "hullBreachedBadge": "Hull Breached — Going Down!",
+      "sinkingEnemyTitle": "{{name}}'s ship is going down!",
+      "sinkingSelfTitle": "Your battleship is sinking!",
+      "decisiveWordLabel": "Decisive Word"
     },
     "summary": {
       "victory": "Victory!",

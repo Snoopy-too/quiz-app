@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   DUD_COOLDOWN_MS,
   MAX_CONSECUTIVE_SHOTS,
+  SHIP_SINKING_DURATION_MS,
   applyDudTap,
   applyInterceptSuccess,
   applyTorpedoImpact,
@@ -516,6 +517,10 @@ describe("vocabBattle engine", () => {
       expect(state.finishReason).toBe("ship_sunk");
       expect(state.hostHp).toBe(0);
       expect(state.winnerRole).toBe("guest");
+    });
+
+    it("exports a positive sinking cinematic duration constant", () => {
+      expect(SHIP_SINKING_DURATION_MS).toBeGreaterThanOrEqual(3000);
     });
   });
 });

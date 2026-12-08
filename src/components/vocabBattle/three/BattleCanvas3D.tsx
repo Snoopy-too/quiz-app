@@ -11,6 +11,7 @@ export interface BattleCanvas3DProps {
   isIncomingToMe: boolean;
   flightRemainingMs: number;
   flightDurationMs: number;
+  settledSunkRole?: PlayerRole | null;
   registerSceneListener: (listener: ((effect: BattleSceneEffect) => void) | null) => void;
 }
 
@@ -23,6 +24,7 @@ export default function BattleCanvas3D({
   isIncomingToMe,
   flightRemainingMs,
   flightDurationMs,
+  settledSunkRole,
   registerSceneListener,
 }: BattleCanvas3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -65,6 +67,12 @@ export default function BattleCanvas3D({
   useEffect(() => {
     controllerRef.current?.syncDamage(hostHp, guestHp, maxHp);
   }, [hostHp, guestHp, maxHp]);
+
+  useEffect(() => {
+    if (settledSunkRole) {
+      controllerRef.current?.settleSunkShip(settledSunkRole);
+    }
+  }, [settledSunkRole]);
 
   const progressPct =
     flightDurationMs > 0

@@ -23,6 +23,8 @@ export interface EffectsRig {
   spawnDudInterceptor: (from: THREE.Vector3, target: THREE.Vector3) => void;
   triggerInterceptExplosion: (fromDeck: THREE.Vector3, progress: number) => void;
   triggerHullImpact: (impactPos: THREE.Vector3) => void;
+  startShipSinkingEffects: (shipPos: THREE.Vector3, shipYaw: number) => void;
+  clearSinkingEffects: () => void;
   clearTorpedo: () => void;
   update: (timeSec: number, dtSec: number) => void;
   getActiveTorpedoWorldPos: (out: THREE.Vector3) => boolean;
@@ -47,6 +49,69 @@ interface TransientBurst {
   geyser?: THREE.Mesh;
   light?: THREE.PointLight;
   trailAcc?: number;
+}
+
+interface SmokePuffSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshStandardMaterial;
+  isSteam: boolean;
+  hasGlow: boolean;
+  active: boolean;
+  age: number;
+  life: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  startScale: number;
+  endScale: number;
+  peakOpacity: number;
+  swaySeed: number;
+  spinSpeed: number;
+}
+
+interface BubbleSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshStandardMaterial;
+  active: boolean;
+  age: number;
+  life: number;
+  x: number;
+  z: number;
+  driftVx: number;
+  driftVz: number;
+  targetScale: number;
+  peakOpacity: number;
+  seed: number;
+}
+
+interface BoilRingSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  life: number;
+  x: number;
+  z: number;
+  endScale: number;
+}
+
+interface SinkingEffectInstance {
+  group: THREE.Group;
+  shipPos: THREE.Vector3;
+  cosYaw: number;
+  sinYaw: number;
+  elapsed: number;
+  smokeAcc: number;
+  bubbleAcc: number;
+  ringAcc: number;
+  blast1Fired: boolean;
+  blast2Fired: boolean;
+  smokeGeom: THREE.IcosahedronGeometry;
+  bubbleGeom: THREE.SphereGeometry;
+  boilRingGeom: THREE.RingGeometry;
+  smokeSlots: SmokePuffSlot[];
+  bubbleSlots: BubbleSlot[];
+  boilRingSlots: BoilRingSlot[];
 }
 
 export function createEffectsRig(scene: THREE.Scene): EffectsRig {
@@ -185,6 +250,273 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
   };
 
   const bursts: TransientBurst[] = [];
+  const sinkingEffects: SinkingEffectInstance[] = [];
+  const HULL_SMOKE_STATIONS_Z = [-1.9, 0.5, 2.3] as const;
+
+  const localToWorldXZ = (
+    inst: SinkingEffectInstance,
+    lx: number,
+    lz: number,
+  ): [number, number] => {
+    const wx = inst.shipPos.x + lx * inst.cosYaw + lz * inst.sinYaw;
+    const wz = inst.shipPos.z - lx * inst.sinYaw + lz * inst.cosYaw;
+    return [wx, wz];
+  };
+
+  const spawnSinkingSmokePuff = (
+    inst: SinkingEffectInstance,
+    timeSec: number,
+    preferSteam = false,
+  ) => {
+    const slot =
+      inst.smokeSlots.find((s) => !s.active && (preferSteam ? s.isSteam : inst.elapsed > 1.1 || !s.isSteam)) ??
+      inst.smokeSlots.find((s) => !s.active);
+    if (!slot) return;
+
+    const stationZ =
+      HULL_SMOKE_STATIONS_Z[Math.floor(Math.random() * HULL_SMOKE_STATIONS_Z.length)];
+    const lx = (Math.random() - 0.5) * 0.72;
+    const lz = stationZ + (Math.random() - 0.5) * 0.65;
+    const [wx, wz] = localToWorldXZ(inst, lx, lz);
+    const waveY = getWaveHeight(wx, wz, timeSec);
+    const deckT = Math.min(1, inst.elapsed / 3.0);
+    const wy = THREE.MathUtils.lerp(2.2, waveY + 0.15, deckT);
+
+    slot.active = true;
+    slot.age = 0;
+    slot.life = slot.isSteam ? 1.8 + Math.random() * 0.8 : 2.0 + Math.random() * 1.1;
+    slot.vx = 0.85 + Math.random() * 0.6;
+    slot.vy = slot.isSteam ? 2.2 + Math.random() * 1.2 : 1.9 + Math.random() * 1.4;
+    slot.vz = (Math.random() - 0.5) * 0.55;
+    slot.startScale = 0.55;
+    slot.endScale = slot.isSteam ? 2.2 + Math.random() * 0.9 : 2.5 + Math.random() * 1.0;
+    slot.peakOpacity = slot.isSteam ? 0.68 + Math.random() * 0.12 : 0.72 + Math.random() * 0.12;
+    slot.swaySeed = Math.random() * Math.PI * 2;
+    slot.spinSpeed = (Math.random() - 0.5) * 1.2;
+
+    slot.mesh.visible = true;
+    slot.mesh.position.set(wx, wy, wz);
+    slot.mesh.scale.setScalar(slot.startScale);
+    slot.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+    slot.mat.opacity = 0;
+    slot.mat.emissiveIntensity = 0;
+  };
+
+  const spawnSurfaceBubble = (inst: SinkingEffectInstance, timeSec: number) => {
+    const slot = inst.bubbleSlots.find((s) => !s.active);
+    if (!slot) return;
+
+    const angle = Math.random() * Math.PI * 2;
+    const rad = Math.sqrt(Math.random());
+    const lx = Math.cos(angle) * rad * 2.0;
+    const lz = Math.sin(angle) * rad * 4.6 - 0.2;
+    const [wx, wz] = localToWorldXZ(inst, lx, lz);
+    const waveY = getWaveHeight(wx, wz, timeSec);
+
+    const outX = wx - inst.shipPos.x;
+    const outZ = wz - inst.shipPos.z;
+    const outLen = Math.max(0.25, Math.hypot(outX, outZ));
+    const driftSpeed = 0.35 + Math.random() * 0.55;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 0.75 + Math.random() * 0.8;
+    slot.x = wx;
+    slot.z = wz;
+    slot.driftVx = (outX / outLen) * driftSpeed + (Math.random() - 0.5) * 0.2;
+    slot.driftVz = (outZ / outLen) * driftSpeed + (Math.random() - 0.5) * 0.2;
+    slot.targetScale = 0.45 + Math.random() * 1.0;
+    slot.peakOpacity = 0.75 + Math.random() * 0.2;
+    slot.seed = Math.random() * Math.PI * 2;
+
+    slot.mesh.visible = true;
+    slot.mesh.position.set(wx, waveY - 0.85, wz);
+    slot.mesh.scale.setScalar(0.18 * slot.targetScale);
+    slot.mat.opacity = 0;
+  };
+
+  const spawnBoilRing = (inst: SinkingEffectInstance, timeSec: number) => {
+    const slot = inst.boilRingSlots.find((s) => !s.active);
+    if (!slot) return;
+
+    const lx = (Math.random() - 0.5) * 2.2;
+    const lz = (Math.random() - 0.5) * 7.2;
+    const [wx, wz] = localToWorldXZ(inst, lx, lz);
+    const waveY = getWaveHeight(wx, wz, timeSec);
+
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 1.25;
+    slot.x = wx;
+    slot.z = wz;
+    slot.endScale = 2.8 + Math.random() * 1.1;
+
+    slot.mesh.visible = true;
+    slot.mesh.position.set(wx, waveY + 0.12, wz);
+    slot.mesh.scale.setScalar(0.6);
+    slot.mat.opacity = 0.78;
+  };
+
+  const disposeSinkingEffect = (inst: SinkingEffectInstance) => {
+    group.remove(inst.group);
+    inst.smokeGeom.dispose();
+    inst.bubbleGeom.dispose();
+    inst.boilRingGeom.dispose();
+    for (const s of inst.smokeSlots) {
+      s.mat.dispose();
+    }
+    for (const b of inst.bubbleSlots) {
+      b.mat.dispose();
+    }
+    for (const r of inst.boilRingSlots) {
+      r.mat.dispose();
+    }
+  };
+
+  const clearSinkingEffects = () => {
+    for (const inst of sinkingEffects) {
+      disposeSinkingEffect(inst);
+    }
+    sinkingEffects.length = 0;
+  };
+
+  const startShipSinkingEffects = (shipPos: THREE.Vector3, shipYaw: number) => {
+    const instGroup = new THREE.Group();
+    group.add(instGroup);
+
+    const smokeGeom = new THREE.IcosahedronGeometry(0.46, 1);
+    const bubbleGeom = new THREE.SphereGeometry(0.24, 10, 8);
+    const boilRingGeom = new THREE.RingGeometry(0.5, 0.88, 24);
+
+    const smokeSlots: SmokePuffSlot[] = [];
+    for (let i = 0; i < 36; i++) {
+      const isSteam = i % 6 === 5;
+      const colorHex = isSteam
+        ? VOCAB_BATTLE_PALETTE.smokeSteam
+        : i % 5 === 0 || i % 5 === 1
+          ? VOCAB_BATTLE_PALETTE.smokeCharcoal
+          : i % 5 === 2 || i % 5 === 3
+            ? VOCAB_BATTLE_PALETTE.smokeDark
+            : VOCAB_BATTLE_PALETTE.smokeMid;
+      const mat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: isSteam
+          ? new THREE.Color(0x000000)
+          : new THREE.Color(VOCAB_BATTLE_PALETTE.explosionMid),
+        emissiveIntensity: 0,
+        roughness: 0.96,
+        metalness: 0,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        flatShading: true,
+      });
+      const mesh = new THREE.Mesh(smokeGeom, mat);
+      mesh.visible = false;
+      instGroup.add(mesh);
+      smokeSlots.push({
+        mesh,
+        mat,
+        isSteam,
+        hasGlow: !isSteam,
+        active: false,
+        age: 0,
+        life: 2.5,
+        vx: 1,
+        vy: 2.4,
+        vz: 0,
+        startScale: 0.55,
+        endScale: 3.0,
+        peakOpacity: 0.78,
+        swaySeed: i,
+        spinSpeed: 0.4,
+      });
+    }
+
+    const bubbleSlots: BubbleSlot[] = [];
+    for (let i = 0; i < 48; i++) {
+      const colorHex =
+        i % 2 === 0 ? VOCAB_BATTLE_PALETTE.bubbleCore : VOCAB_BATTLE_PALETTE.bubbleAqua;
+      const mat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        roughness: 0.14,
+        metalness: 0.12,
+        emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.bubbleAqua),
+        emissiveIntensity: 0.25,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(bubbleGeom, mat);
+      mesh.visible = false;
+      instGroup.add(mesh);
+      bubbleSlots.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        life: 1.1,
+        x: 0,
+        z: 0,
+        driftVx: 0,
+        driftVz: 0,
+        targetScale: 1,
+        peakOpacity: 0.85,
+        seed: i,
+      });
+    }
+
+    const boilRingSlots: BoilRingSlot[] = [];
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: VOCAB_BATTLE_PALETTE.bubbleFoamRing,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(boilRingGeom, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.visible = false;
+      instGroup.add(mesh);
+      boilRingSlots.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        life: 1.25,
+        x: 0,
+        z: 0,
+        endScale: 3.2,
+      });
+    }
+
+    const inst: SinkingEffectInstance = {
+      group: instGroup,
+      shipPos: shipPos.clone(),
+      cosYaw: Math.cos(shipYaw),
+      sinYaw: Math.sin(shipYaw),
+      elapsed: 0,
+      smokeAcc: 0,
+      bubbleAcc: 0,
+      ringAcc: 0,
+      blast1Fired: false,
+      blast2Fired: false,
+      smokeGeom,
+      bubbleGeom,
+      boilRingGeom,
+      smokeSlots,
+      bubbleSlots,
+      boilRingSlots,
+    };
+
+    sinkingEffects.push(inst);
+
+    // Seed immediate billowing smoke right on lethal hit
+    for (let i = 0; i < 4; i++) {
+      spawnSinkingSmokePuff(inst, 0, false);
+    }
+  };
 
   const spawnSplashPuff = (pos: THREE.Vector3, scale = 0.45) => {
     const g = new THREE.Group();
@@ -620,6 +952,166 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
         cb?.();
       }
     }
+
+    // Update persistent sinking smoke plumes, surface bubbles, boil rings, and secondary blasts
+    for (let i = sinkingEffects.length - 1; i >= 0; i--) {
+      const inst = sinkingEffects[i];
+      inst.elapsed += dtSec;
+
+      if (!inst.blast1Fired && inst.elapsed >= 0.65) {
+        inst.blast1Fired = true;
+        const [bx, bz] = localToWorldXZ(inst, 0.15, -0.3);
+        spawnExplosionAt(new THREE.Vector3(bx, 2.0, bz), 1.05);
+      }
+      if (!inst.blast2Fired && inst.elapsed >= 1.45) {
+        inst.blast2Fired = true;
+        const [bx, bz] = localToWorldXZ(inst, -0.1, 1.55);
+        spawnExplosionAt(new THREE.Vector3(bx, 1.4, bz), 0.95);
+        for (let k = 0; k < 5; k++) {
+          spawnSinkingSmokePuff(inst, timeSec, true);
+        }
+      }
+
+      if (inst.elapsed < 5.0) {
+        const smokeInterval =
+          inst.elapsed < 3.8
+            ? 0.095
+            : THREE.MathUtils.lerp(0.095, 0.28, (inst.elapsed - 3.8) / 1.2);
+        inst.smokeAcc += dtSec;
+        while (inst.smokeAcc >= smokeInterval) {
+          inst.smokeAcc -= smokeInterval;
+          spawnSinkingSmokePuff(inst, timeSec, false);
+        }
+      }
+
+      if (inst.elapsed >= 0.28 && inst.elapsed < 6.2) {
+        let bubbleInterval = 0.09;
+        let clusterCount = 1;
+        if (inst.elapsed >= 1.2 && inst.elapsed <= 4.4) {
+          bubbleInterval = 0.036;
+          clusterCount = Math.random() < 0.28 ? 3 : 1;
+        } else if (inst.elapsed > 4.4) {
+          const taperT = (inst.elapsed - 4.4) / 1.8;
+          bubbleInterval = THREE.MathUtils.lerp(0.045, 0.22, taperT);
+        }
+        inst.bubbleAcc += dtSec;
+        while (inst.bubbleAcc >= bubbleInterval) {
+          inst.bubbleAcc -= bubbleInterval;
+          for (let k = 0; k < clusterCount; k++) {
+            spawnSurfaceBubble(inst, timeSec);
+          }
+        }
+      }
+
+      if (inst.elapsed >= 0.3 && inst.elapsed < 5.2) {
+        const ringInterval = inst.elapsed < 4.0 ? 0.22 : 0.42;
+        inst.ringAcc += dtSec;
+        while (inst.ringAcc >= ringInterval) {
+          inst.ringAcc -= ringInterval;
+          spawnBoilRing(inst, timeSec);
+        }
+      }
+
+      let anyActive = false;
+
+      for (const slot of inst.smokeSlots) {
+        if (!slot.active) continue;
+        slot.age += dtSec;
+        if (slot.age >= slot.life) {
+          slot.active = false;
+          slot.mesh.visible = false;
+          continue;
+        }
+        anyActive = true;
+        const r = slot.age / slot.life;
+        const sway = Math.sin(slot.age * 2.5 + slot.swaySeed) * 0.35;
+        slot.mesh.position.x += (slot.vx + sway) * dtSec;
+        slot.mesh.position.y += slot.vy * (1 - r * 0.25) * dtSec;
+        slot.mesh.position.z += (slot.vz + sway * 0.5) * dtSec;
+        slot.mesh.rotation.y += slot.spinSpeed * dtSec;
+        slot.mesh.rotation.x += slot.spinSpeed * 0.6 * dtSec;
+
+        const scaleT = 1 - Math.pow(1 - r, 1.5);
+        slot.mesh.scale.setScalar(THREE.MathUtils.lerp(slot.startScale, slot.endScale, scaleT));
+
+        const fadeIn = r < 0.14 ? r / 0.14 : 1;
+        const fadeOut = r > 0.55 ? 1 - Math.pow((r - 0.55) / 0.45, 1.6) : 1;
+        slot.mat.opacity = Math.max(0, slot.peakOpacity * fadeIn * fadeOut);
+
+        if (slot.hasGlow) {
+          const heightFade = Math.max(0, 1 - Math.max(0, slot.mesh.position.y - 1.6) / 1.0);
+          const timeFade = Math.max(0, 1 - inst.elapsed / 2.2);
+          slot.mat.emissiveIntensity = heightFade * timeFade * 0.65;
+        }
+      }
+
+      for (const slot of inst.bubbleSlots) {
+        if (!slot.active) continue;
+        slot.age += dtSec;
+        if (slot.age >= slot.life) {
+          slot.active = false;
+          slot.mesh.visible = false;
+          continue;
+        }
+        anyActive = true;
+        const r = slot.age / slot.life;
+        slot.x += slot.driftVx * dtSec;
+        slot.z += slot.driftVz * dtSec;
+        const waveY = getWaveHeight(slot.x, slot.z, timeSec);
+        const radius = 0.24 * slot.targetScale;
+
+        let posY: number;
+        let baseScale: number;
+        let wobble = 0;
+        let opacity = slot.peakOpacity;
+
+        if (r < 0.22) {
+          const riseT = r / 0.22;
+          const easeRise = 1 - Math.pow(1 - riseT, 2);
+          posY = THREE.MathUtils.lerp(waveY - 0.85, waveY + radius * 0.22 + 0.08, easeRise);
+          baseScale = THREE.MathUtils.lerp(0.18 * slot.targetScale, slot.targetScale, easeRise);
+          opacity = slot.peakOpacity * Math.min(1, riseT * 1.4);
+        } else if (r < 0.86) {
+          posY = waveY + radius * 0.22;
+          baseScale = slot.targetScale;
+          wobble = Math.sin(slot.age * 16 + slot.seed) * 0.14;
+        } else {
+          const popT = (r - 0.86) / 0.14;
+          posY = waveY + radius * 0.22 + popT * 0.06;
+          baseScale = slot.targetScale * (1 + 0.18 * popT);
+          opacity = slot.peakOpacity * (1 - popT);
+        }
+
+        slot.mesh.position.set(slot.x, posY, slot.z);
+        slot.mesh.scale.set(
+          baseScale * (1 + wobble),
+          Math.max(0.05, baseScale * (1 - wobble)),
+          baseScale * (1 + wobble),
+        );
+        slot.mat.opacity = Math.max(0, opacity);
+      }
+
+      for (const slot of inst.boilRingSlots) {
+        if (!slot.active) continue;
+        slot.age += dtSec;
+        if (slot.age >= slot.life) {
+          slot.active = false;
+          slot.mesh.visible = false;
+          continue;
+        }
+        anyActive = true;
+        const r = slot.age / slot.life;
+        const waveY = getWaveHeight(slot.x, slot.z, timeSec);
+        slot.mesh.position.set(slot.x, waveY + 0.12, slot.z);
+        slot.mesh.scale.setScalar(THREE.MathUtils.lerp(0.6, slot.endScale, 1 - Math.pow(1 - r, 1.5)));
+        slot.mat.opacity = Math.max(0, 0.78 * (1 - r));
+      }
+
+      if (inst.elapsed > 8.0 && !anyActive) {
+        disposeSinkingEffect(inst);
+        sinkingEffects.splice(i, 1);
+      }
+    }
   };
 
   const getActiveTorpedoWorldPos = (out: THREE.Vector3) => {
@@ -631,6 +1123,7 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
 
   const dispose = () => {
     clearTorpedo();
+    clearSinkingEffects();
     for (const b of bursts) {
       disposeBurstMesh(b.mesh);
     }
@@ -662,6 +1155,8 @@ export function createEffectsRig(scene: THREE.Scene): EffectsRig {
     spawnDudInterceptor,
     triggerInterceptExplosion,
     triggerHullImpact,
+    startShipSinkingEffects,
+    clearSinkingEffects,
     clearTorpedo,
     update,
     getActiveTorpedoWorldPos,

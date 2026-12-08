@@ -112,4 +112,10 @@ export type BattleSceneEffect =
   | { kind: "dud"; shotId: string; defenderRole: PlayerRole }
   | { kind: "intercept"; shotId: string; defenderRole: PlayerRole; progress: number }
   | { kind: "impact"; shotId: string; defenderRole: PlayerRole; sunk: boolean }
-  | { kind: "reset"; hostHp: number; guestHp: number; maxHp: number };
+  | {
+      kind: "reset";
+      hostHp: number;
+      guestHp: number;
+      maxHp: number;
+      instantSinkRole?: PlayerRole | null;
+    };

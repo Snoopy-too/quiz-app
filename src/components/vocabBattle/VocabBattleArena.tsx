@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, Card, CardBody, Dialog, Spinner, useToast } from "../ui";
 import ConfirmModal from "../common/ConfirmModal";
+import type { PlayerRole } from "../../domain/vocabBattle/types";
 import { useVocabBattleMatch } from "../../hooks/useVocabBattleMatch";
 import BattleCanvas3D from "./three/BattleCanvas3D";
 
@@ -59,6 +60,7 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
     creatingRematch,
     restartOffer,
     partnerLeftName,
+    isSinkingCinematic,
     activeDefensePairs,
     itemsById,
     fireTorpedo,
@@ -279,6 +281,16 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   const isWatchingMyShot = isTorpedoInFlight && isMyTurnToAttack;
   const isDudLocked = dudCooldownRemainingMs > 0;
   const isFinished = battleState.phase === "finished";
+  const isSinkingSequence = isFinished && isSinkingCinematic;
+  const showResultsModal = isFinished && !isSinkingCinematic;
+  const settledSunkRole: PlayerRole | null =
+    showResultsModal && battleState.finishReason === "ship_sunk"
+      ? battleState.hostHp <= 0
+        ? "host"
+        : battleState.guestHp <= 0
+          ? "guest"
+          : null
+      : null;
   const isDraw = isFinished && battleState.winnerRole === null;
   const didIWin = battleState.winnerRole === myRole;
   const isAmmoDepleted =
@@ -357,6 +369,7 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
           isIncomingToMe={isDefendingNow}
           flightRemainingMs={flightRemainingMs}
           flightDurationMs={activeShot?.travelDurationMs ?? 0}
+          settledSunkRole={settledSunkRole}
           registerSceneListener={registerSceneListener}
         />
 
@@ -430,7 +443,26 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
           {/* Turn & Streak Pill */}
           <div className="flex justify-center">
             <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-brand-900/85 px-3.5 py-1 text-xs font-bold text-white shadow-sm backdrop-blur-md">
-              {isDefendingNow ? (
+              {isSinkingSequence ? (
+                didIWin ? (
+                  <>
+                    <Flame className="h-3.5 w-3.5 text-warning-500" aria-hidden="true" />
+                    <span>
+                      {t("vocabBattle.arena.enemyShipSinking", {
+                        name: enemyName,
+                        defaultValue: "{{name}}'s battleship is sinking!",
+                      })}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldAlert className="h-3.5 w-3.5 text-danger-600" aria-hidden="true" />
+                    <span>
+                      {t("vocabBattle.arena.yourShipSinking", "Your battleship is going down!")}
+                    </span>
+                  </>
+                )
+              ) : isDefendingNow ? (
                 <>
                   <ShieldAlert className="h-3.5 w-3.5 text-danger-600" aria-hidden="true" />
                   <span>{t("vocabBattle.arena.incomingAlert", "DEFEND YOUR SHIP!")}</span>
@@ -539,7 +571,67 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
           </div>
         )}
 
-        {isDefendingNow && activeShot ? (
+        {isSinkingSequence ? (
+          /* SINKING CINEMATIC CALLOUT */
+          <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+            <div
+              className={`w-full max-w-sm space-y-4 rounded-2xl border-2 bg-surface/95 p-6 shadow-card backdrop-blur-sm animate-fadeIn ${
+                didIWin ? "border-brand-300" : "border-danger-600/40"
+              }`}
+            >
+              <div
+                className={`relative mx-auto flex h-20 w-20 items-center justify-center overflow-hidden rounded-full border-2 ${
+                  didIWin
+                    ? "border-brand-300 bg-brand-50"
+                    : "border-danger-600/40 bg-danger-600/10"
+                }`}
+              >
+                <div
+                  className={`absolute inset-0 rounded-full ${
+                    didIWin ? "battle-radar-sweep" : "battle-radar-sweep-danger"
+                  }`}
+                  aria-hidden="true"
+                />
+                <div className="relative z-10 flex h-9 w-9 items-center justify-center rounded-full bg-surface shadow-sm">
+                  {didIWin ? (
+                    <Flame className="h-5 w-5 text-warning-500" aria-hidden="true" />
+                  ) : (
+                    <ShieldAlert className="h-5 w-5 text-danger-600" aria-hidden="true" />
+                  )}
+                </div>
+              </div>
+
+              <Badge variant={didIWin ? "warning" : "danger"}>
+                {didIWin
+                  ? t("vocabBattle.arena.finalBlowBadge", "Direct Hit — Battleship Sunk!")
+                  : t("vocabBattle.arena.hullBreachedBadge", "Hull Breached — Going Down!")}
+              </Badge>
+
+              <h2 className="text-lg font-bold text-ink">
+                {didIWin
+                  ? t("vocabBattle.arena.sinkingEnemyTitle", {
+                      name: enemyName,
+                      defaultValue: "{{name}}'s ship is going down!",
+                    })
+                  : t("vocabBattle.arena.sinkingSelfTitle", "Your battleship is sinking!")}
+              </h2>
+
+              {battleState.lastMissedPair && (
+                <div className="rounded-xl border border-line bg-surface-muted/60 px-4 py-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    {t("vocabBattle.arena.decisiveWordLabel", "Decisive Word")}
+                  </p>
+                  <p className="mt-1 text-xl font-bold text-ink">
+                    {battleState.lastMissedPair.ja}
+                  </p>
+                  <p className="text-sm font-semibold text-brand-700">
+                    {battleState.lastMissedPair.en}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : isDefendingNow && activeShot ? (
           /* DEFENSE DECK */
           <>
             <div className="border-b border-danger-600/25 bg-surface/90 px-4 py-3 backdrop-blur-sm">
@@ -714,9 +806,9 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
       </div>
 
       {/* Victory / Defeat Summary Modal */}
-      {isFinished && (
+      {showResultsModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm animate-fadeIn">
-          <Card className="w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden">
+          <Card className="w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden animate-scaleIn">
             <CardBody className="flex flex-col gap-5 overflow-y-auto p-6">
               <div className="text-center space-y-2">
                 <div

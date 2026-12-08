@@ -30,13 +30,25 @@ export class BattleSceneController {
   private lastTimestamp = 0;
   private elapsedSec = 0;
   private cameraShakeTimer = 0;
+  private cameraShakeDuration = 0.48;
+  private cameraShakeScale = 0.48;
   private cameraRecoilTimer = 0;
   private width = 1;
   private height = 1;
   private disposed = false;
 
+  private sinkingFocusTarget: "own" | "enemy" | null = null;
+  private sinkingFocusBlend = 0;
+  private sinkingElapsedSec = 0;
+  private secondaryShake1Fired = false;
+  private secondaryShake2Fired = false;
+
   private readonly baseCameraPos = new THREE.Vector3();
   private readonly baseCameraLookAt = new THREE.Vector3(0, 2.0, -3.5);
+  private readonly focusCamPos = new THREE.Vector3();
+  private readonly focusLookAt = new THREE.Vector3();
+  private readonly currentCamPos = new THREE.Vector3();
+  private readonly currentLookAt = new THREE.Vector3();
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
 
@@ -153,6 +165,19 @@ export class BattleSceneController {
     this.enemyShip.setDamageRatio(1 - foeHp / safeMax);
   }
 
+  public settleSunkShip(role: PlayerRole) {
+    if (this.disposed) return;
+    this.getShipByRole(role).setSunkImmediately();
+    if (this.sinkingFocusTarget === null) {
+      this.oceanRig.setShipSinkState(
+        this.ownShip.getSinkProgress(),
+        0,
+        this.enemyShip.getSinkProgress(),
+        0,
+      );
+    }
+  }
+
   public applyEffect(effect: BattleSceneEffect) {
     if (this.disposed) return;
 
@@ -161,9 +186,19 @@ export class BattleSceneController {
         this.ownShip.resetShip();
         this.enemyShip.resetShip();
         this.effectsRig.clearTorpedo();
+        this.effectsRig.clearSinkingEffects();
         this.cameraShakeTimer = 0;
         this.cameraRecoilTimer = 0;
+        this.sinkingFocusTarget = null;
+        this.sinkingFocusBlend = 0;
+        this.sinkingElapsedSec = 0;
+        this.secondaryShake1Fired = false;
+        this.secondaryShake2Fired = false;
+        this.oceanRig.setShipSinkState(0, 0, 0, 0);
         this.syncDamage(effect.hostHp, effect.guestHp, effect.maxHp);
+        if (effect.instantSinkRole) {
+          this.settleSunkShip(effect.instantSinkRole);
+        }
         break;
       }
       case "launch": {
@@ -205,9 +240,22 @@ export class BattleSceneController {
         defenderShip.getMuzzleWorldPosition(this.tmpVecA);
         this.effectsRig.triggerHullImpact(this.tmpVecA);
         defenderShip.triggerHitFlash();
-        this.cameraShakeTimer = 0.48;
         if (effect.sunk) {
+          this.cameraShakeDuration = 0.68;
+          this.cameraShakeScale = 0.6;
+          this.cameraShakeTimer = 0.68;
           defenderShip.startSinking();
+          defenderShip.getWorldPosition(this.tmpVecB);
+          this.effectsRig.startShipSinkingEffects(this.tmpVecB, defenderShip.root.rotation.y);
+          this.sinkingFocusTarget = effect.defenderRole === this.myRole ? "own" : "enemy";
+          this.sinkingFocusBlend = 0;
+          this.sinkingElapsedSec = 0;
+          this.secondaryShake1Fired = false;
+          this.secondaryShake2Fired = false;
+        } else {
+          this.cameraShakeDuration = 0.48;
+          this.cameraShakeScale = 0.48;
+          this.cameraShakeTimer = 0.48;
         }
         break;
       }
@@ -226,6 +274,72 @@ export class BattleSceneController {
     this.enemyShip.update(this.elapsedSec, dtSec);
     this.effectsRig.update(this.elapsedSec, dtSec);
 
+    // Cinematic camera framing and ocean boil update when a ship is sinking
+    if (this.sinkingFocusTarget !== null) {
+      this.sinkingElapsedSec += dtSec;
+
+      if (!this.secondaryShake1Fired && this.sinkingElapsedSec >= 0.65) {
+        this.secondaryShake1Fired = true;
+        this.cameraShakeDuration = 0.3;
+        this.cameraShakeScale = 0.32;
+        this.cameraShakeTimer = 0.3;
+      }
+      if (!this.secondaryShake2Fired && this.sinkingElapsedSec >= 1.45) {
+        this.secondaryShake2Fired = true;
+        this.cameraShakeDuration = 0.26;
+        this.cameraShakeScale = 0.28;
+        this.cameraShakeTimer = 0.26;
+      }
+
+      this.sinkingFocusBlend = Math.min(1, this.sinkingFocusBlend + dtSec / 1.25);
+      const ease = 1 - Math.pow(1 - this.sinkingFocusBlend, 3);
+      const aspect = this.width / Math.max(1, this.height);
+
+      if (this.sinkingFocusTarget === "own") {
+        if (aspect < 1.05) {
+          this.focusCamPos.set(-10.2, 9.2, 26.5);
+        } else {
+          this.focusCamPos.set(-10.4, 8.2, 24.4);
+        }
+        this.focusLookAt.set(-2.6, 1.65, 10.6);
+      } else {
+        if (aspect < 1.05) {
+          this.focusCamPos.set(-5.2, 9.2, -5.8);
+        } else {
+          this.focusCamPos.set(-5.4, 8.2, -7.8);
+        }
+        this.focusLookAt.set(2.6, 1.65, -23.2);
+      }
+
+      this.currentCamPos.lerpVectors(this.baseCameraPos, this.focusCamPos, ease);
+      if (this.sinkingFocusTarget === "enemy") {
+        // Arc slightly port-side so the camera sweeps cleanly past ownShip
+        this.currentCamPos.x -= Math.sin(ease * Math.PI) * 1.4;
+      }
+      this.currentCamPos.x += Math.sin(this.sinkingElapsedSec * 0.45) * 0.55 * ease;
+      this.currentLookAt.lerpVectors(this.baseCameraLookAt, this.focusLookAt, ease);
+
+      let boil = 0;
+      if (this.sinkingElapsedSec >= 0.15 && this.sinkingElapsedSec < 1.25) {
+        boil = (this.sinkingElapsedSec - 0.15) / 1.1;
+      } else if (this.sinkingElapsedSec >= 1.25 && this.sinkingElapsedSec <= 4.3) {
+        boil = 1;
+      } else if (this.sinkingElapsedSec > 4.3 && this.sinkingElapsedSec < 7.2) {
+        boil = 1 - (this.sinkingElapsedSec - 4.3) / 2.9;
+      }
+      const clampedBoil = THREE.MathUtils.clamp(boil, 0, 1);
+
+      this.oceanRig.setShipSinkState(
+        this.ownShip.getSinkProgress(),
+        this.sinkingFocusTarget === "own" ? clampedBoil : 0,
+        this.enemyShip.getSinkProgress(),
+        this.sinkingFocusTarget === "enemy" ? clampedBoil : 0,
+      );
+    } else {
+      this.currentCamPos.copy(this.baseCameraPos);
+      this.currentLookAt.copy(this.baseCameraLookAt);
+    }
+
     // Subtle idle ocean breathing sway
     const swayX = Math.sin(this.elapsedSec * 0.55) * 0.16;
     const swayY = Math.cos(this.elapsedSec * 0.72) * 0.12;
@@ -241,19 +355,19 @@ export class BattleSceneController {
     let shakeRoll = 0;
     if (this.cameraShakeTimer > 0) {
       this.cameraShakeTimer = Math.max(0, this.cameraShakeTimer - dtSec);
-      const decay = this.cameraShakeTimer / 0.48;
-      const amp = decay * 0.48;
+      const decay = this.cameraShakeTimer / Math.max(0.01, this.cameraShakeDuration);
+      const amp = decay * this.cameraShakeScale;
       shakeX = (Math.random() - 0.5) * amp;
       shakeY = (Math.random() - 0.5) * amp;
       shakeRoll = (Math.random() - 0.5) * decay * 0.028;
     }
 
     this.camera.position.set(
-      this.baseCameraPos.x + swayX + shakeX,
-      this.baseCameraPos.y + swayY + shakeY,
-      this.baseCameraPos.z + recoilZ,
+      this.currentCamPos.x + swayX + shakeX,
+      this.currentCamPos.y + swayY + shakeY,
+      this.currentCamPos.z + recoilZ,
     );
-    this.camera.lookAt(this.baseCameraLookAt);
+    this.camera.lookAt(this.currentLookAt);
     if (shakeRoll !== 0) {
       this.camera.rotateZ(shakeRoll);
     }
