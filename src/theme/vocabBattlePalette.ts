@@ -72,6 +72,13 @@ export const VOCAB_BATTLE_PALETTE = {
   splashFoam: 0xf0f9ff,
   waterGeyser: 0xe0f2fe,
   smokeDark: 0x334155,
+  smokeCharcoal: 0x1e293b,
+  smokeMid: 0x475569,
+  smokeLight: 0x94a3b8,
+  smokeSteam: 0xcbd5e1,
+  bubbleCore: 0xf8fafc,
+  bubbleAqua: 0xbae6fd,
+  bubbleFoamRing: 0xe0f2fe,
   targetRingDanger: 0xef4444,
   targetRingFriendly: 0x38bdf8,
 } as const;

@@ -13,6 +13,12 @@ import {
 
 export interface OceanEnvironmentRig {
   group: THREE.Group;
+  setShipSinkState: (
+    ownSinkProgress: number,
+    ownBoilIntensity: number,
+    enemySinkProgress: number,
+    enemyBoilIntensity: number,
+  ) => void;
   update: (timeSec: number, dtSec: number) => void;
   dispose: () => void;
 }
@@ -107,6 +113,10 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunColor;
   uniform vec2 uOwnShipPos;
   uniform vec2 uEnemyShipPos;
+  uniform float uOwnSinkProgress;
+  uniform float uOwnSinkBoil;
+  uniform float uEnemySinkProgress;
+  uniform float uEnemySinkBoil;
 
   varying vec3 vWorldPos;
   varying vec3 vNormal;
@@ -142,6 +152,20 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
     vec2 d = worldXZ - shipXZ;
     float dist = length(vec2(d.x / 1.65, d.y / 5.1));
     return smoothstep(1.15, 0.55, dist);
+  }
+
+  float sinkBoilMask(vec2 worldXZ, vec2 shipXZ, float boilIntensity) {
+    if (boilIntensity <= 0.001) return 0.0;
+    vec2 d = worldXZ - shipXZ;
+    float dist = length(vec2(d.x / 1.85, d.y / 5.25));
+    float envelope = smoothstep(1.55, 0.3, dist);
+    float coreFroth = smoothstep(1.25, 0.15, dist);
+    float churnA = valueNoise(worldXZ * 1.1 + vec2(uTime * 0.9, -uTime * 0.75));
+    float churnB = valueNoise(worldXZ * 2.3 - vec2(uTime * 1.4, uTime * 1.05));
+    float ripple = sin(dist * 20.0 - uTime * 7.5) * 0.5 + 0.5;
+    float foam = envelope * (0.35 + 0.65 * ripple) * (0.4 + 0.6 * churnA)
+               + coreFroth * (0.45 + 0.45 * churnB);
+    return clamp(foam, 0.0, 1.0) * boilIntensity;
   }
 
   void main() {
@@ -181,11 +205,27 @@ const OCEAN_FRAGMENT_SHADER = /* glsl */ `
     waterCol = mix(waterCol, uFoamColor, crestFoam * 0.48);
 
     // Soft ship contact shadow & churning waterline foam collar
-    float shipShadow = max(hullShadowMask(xz, uOwnShipPos), hullShadowMask(xz, uEnemyShipPos));
+    float ownShadowFade = 1.0 - smoothstep(0.35, 0.92, uOwnSinkProgress);
+    float enemyShadowFade = 1.0 - smoothstep(0.35, 0.92, uEnemySinkProgress);
+    float shipShadow = max(
+      hullShadowMask(xz, uOwnShipPos) * ownShadowFade,
+      hullShadowMask(xz, uEnemyShipPos) * enemyShadowFade
+    );
     waterCol *= (1.0 - shipShadow * 0.28);
 
-    float wake = max(hullWakeMask(xz, uOwnShipPos), hullWakeMask(xz, uEnemyShipPos));
+    float ownWakeFade = 1.0 - smoothstep(0.0, 0.45, uOwnSinkProgress);
+    float enemyWakeFade = 1.0 - smoothstep(0.0, 0.45, uEnemySinkProgress);
+    float wake = max(
+      hullWakeMask(xz, uOwnShipPos) * ownWakeFade,
+      hullWakeMask(xz, uEnemyShipPos) * enemyWakeFade
+    );
     waterCol = mix(waterCol, uFoamColor, clamp(wake * 0.72, 0.0, 0.82));
+
+    float sinkBoil = max(
+      sinkBoilMask(xz, uOwnShipPos, uOwnSinkBoil),
+      sinkBoilMask(xz, uEnemyShipPos, uEnemySinkBoil)
+    );
+    waterCol = mix(waterCol, uFoamColor, clamp(sinkBoil * 0.9, 0.0, 0.9));
 
     // Exponential distance fog matching scene.fog
     float dist = length(cameraPosition - vWorldPos);
@@ -575,6 +615,10 @@ export function createOceanAndSky(
     uSunColor: { value: new THREE.Color(VOCAB_BATTLE_PALETTE.sunDisc) },
     uOwnShipPos: { value: new THREE.Vector2(OWN_SHIP_X, OWN_SHIP_Z) },
     uEnemyShipPos: { value: new THREE.Vector2(ENEMY_SHIP_X, ENEMY_SHIP_Z) },
+    uOwnSinkProgress: { value: 0 },
+    uOwnSinkBoil: { value: 0 },
+    uEnemySinkProgress: { value: 0 },
+    uEnemySinkBoil: { value: 0 },
   };
 
   const waterMat = new THREE.ShaderMaterial({
@@ -707,5 +751,17 @@ export function createOceanAndSky(
     scene.remove(group);
   };
 
-  return { group, update, dispose };
+  const setShipSinkState = (
+    ownSinkProgress: number,
+    ownBoilIntensity: number,
+    enemySinkProgress: number,
+    enemyBoilIntensity: number,
+  ) => {
+    waterUniforms.uOwnSinkProgress.value = THREE.MathUtils.clamp(ownSinkProgress, 0, 1);
+    waterUniforms.uOwnSinkBoil.value = THREE.MathUtils.clamp(ownBoilIntensity, 0, 1);
+    waterUniforms.uEnemySinkProgress.value = THREE.MathUtils.clamp(enemySinkProgress, 0, 1);
+    waterUniforms.uEnemySinkBoil.value = THREE.MathUtils.clamp(enemyBoilIntensity, 0, 1);
+  };
+
+  return { group, setShipSinkState, update, dispose };
 }

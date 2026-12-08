@@ -8,6 +8,7 @@ import type {
 export const MAX_CONSECUTIVE_SHOTS = 3;
 export const DUD_COOLDOWN_MS = 1500;
 export const LEARNING_PAUSE_MS = 2500;
+export const SHIP_SINKING_DURATION_MS = 4600;
 
 export function normalizeEnglish(text: string): string {
   return text.trim().replace(/\s+/g, " ").toLowerCase();
