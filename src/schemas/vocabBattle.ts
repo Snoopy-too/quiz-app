@@ -217,3 +217,39 @@ export const BattleBroadcastEventSchema = z.discriminatedUnion("type", [
 ]);
 
 export type BattleBroadcastEvent = z.infer<typeof BattleBroadcastEventSchema>;
+
+export const SortDirectionSchema = z.enum(["asc", "desc"]);
+export type SortDirection = z.infer<typeof SortDirectionSchema>;
+
+export const StudentBattleSortKeySchema = z.enum([
+  "studentName",
+  "matchesPlayed",
+  "wins",
+  "losses",
+  "draws",
+  "winRatePct",
+  "intercepts",
+  "duds",
+  "missedCount",
+]);
+export type StudentBattleSortKey = z.infer<typeof StudentBattleSortKeySchema>;
+
+export const MissedWordSortKeySchema = z.enum([
+  "jaText",
+  "enText",
+  "missCount",
+  "totalDudAttempts",
+]);
+export type MissedWordSortKey = z.infer<typeof MissedWordSortKeySchema>;
+
+export const MatchmakingTimeframeSchema = z.enum(["all", "today", "7d", "30d"]);
+export type MatchmakingTimeframe = z.infer<typeof MatchmakingTimeframeSchema>;
+
+export const MatchmakingOptionsSchema = z.object({
+  avoidRepeats: z.boolean().default(true),
+  timeframe: MatchmakingTimeframeSchema.default("all"),
+  shuffleSeed: z.number().int().nonnegative().default(0),
+  includedStudentIds: z.array(z.string().min(1)).optional(),
+});
+export type MatchmakingOptionsInput = z.input<typeof MatchmakingOptionsSchema>;
+export type MatchmakingOptions = z.infer<typeof MatchmakingOptionsSchema>;

@@ -21,6 +21,19 @@ import type {
   VocabBattleMissedWordRow,
   VocabListRecord,
 } from "../domain/vocabBattle/types";
+import {
+  buildVocabBattleReportView,
+  computeStudentBattleSummary,
+  type StudentBattleAggregate,
+  type TopMissedWordSummary,
+  type VocabBattleSummaryStats,
+} from "../domain/vocabBattle/analytics";
+
+export type {
+  StudentBattleAggregate,
+  TopMissedWordSummary,
+  VocabBattleSummaryStats,
+};
 
 type VocabListRow = Database["public"]["Tables"]["vocab_lists"]["Row"];
 type TeacherSettingsRow = Database["public"]["Tables"]["teacher_battle_settings"]["Row"];
@@ -479,39 +492,12 @@ export async function completeBattleMatch(params: {
 // Reporting Queries (Teacher Reports & Student Results)
 // ============================================================================
 
-export interface TopMissedWordSummary {
-  key: string;
-  pairId: string;
-  jaText: string;
-  enText: string;
-  vocabListId: string | null;
-  missCount: number;
-  totalDudAttempts: number;
-}
-
-export interface StudentBattleAggregate {
-  studentId: string;
-  studentName: string;
-  matchesPlayed: number;
-  wins: number;
-  shotsFired: number;
-  intercepts: number;
-  duds: number;
-  missedCount: number;
-}
-
 export interface TeacherVocabBattleReport {
   matches: VocabBattleMatchRecord[];
   missedWords: VocabBattleMissedWordRow[];
   topMissedWords: TopMissedWordSummary[];
   studentStats: StudentBattleAggregate[];
-  summary: {
-    totalMatches: number;
-    totalShotsFired: number;
-    totalIntercepts: number;
-    avgInterceptRatePct: number;
-    totalMissedWords: number;
-  };
+  summary: VocabBattleSummaryStats;
 }
 
 export async function fetchTeacherVocabBattleReport(
@@ -530,7 +516,7 @@ export async function fetchTeacherVocabBattleReport(
       .select("*")
       .eq("teacher_id", teacherId)
       .order("created_at", { ascending: false })
-      .limit(500),
+      .limit(1000),
   ]);
 
   if (matchesRes.error) throw matchesRes.error;
@@ -538,95 +524,14 @@ export async function fetchTeacherVocabBattleReport(
 
   const matches = (matchesRes.data ?? []).map(mapMatchRow);
   const missedWords = (missedRes.data ?? []).map(mapMissedWordRow);
-
-  const missedMap = new Map<string, TopMissedWordSummary>();
-  const studentMissedCounts = new Map<string, number>();
-
-  for (const row of missedWords) {
-    studentMissedCounts.set(
-      row.defender_id,
-      (studentMissedCounts.get(row.defender_id) ?? 0) + 1,
-    );
-    const key = `${row.vocab_list_id ?? "none"}::${row.ja_text}::${row.en_text}`;
-    const existing = missedMap.get(key);
-    if (existing) {
-      existing.missCount += 1;
-      existing.totalDudAttempts += row.dud_attempts;
-    } else {
-      missedMap.set(key, {
-        key,
-        pairId: row.pair_id,
-        jaText: row.ja_text,
-        enText: row.en_text,
-        vocabListId: row.vocab_list_id,
-        missCount: 1,
-        totalDudAttempts: row.dud_attempts,
-      });
-    }
-  }
-
-  const studentMap = new Map<string, StudentBattleAggregate>();
-  let totalShotsFired = 0;
-  let totalIntercepts = 0;
-
-  const ensureStudent = (studentId: string, studentName: string) => {
-    let entry = studentMap.get(studentId);
-    if (!entry) {
-      entry = {
-        studentId,
-        studentName: studentName || "Student",
-        matchesPlayed: 0,
-        wins: 0,
-        shotsFired: 0,
-        intercepts: 0,
-        duds: 0,
-        missedCount: studentMissedCounts.get(studentId) ?? 0,
-      };
-      studentMap.set(studentId, entry);
-    }
-    return entry;
-  };
-
-  for (const m of matches) {
-    totalShotsFired += m.host_shots_fired + m.guest_shots_fired;
-    totalIntercepts += m.host_intercepts + m.guest_intercepts;
-
-    const hostAgg = ensureStudent(m.host_id, m.host_name);
-    hostAgg.matchesPlayed += 1;
-    hostAgg.shotsFired += m.host_shots_fired;
-    hostAgg.intercepts += m.host_intercepts;
-    hostAgg.duds += m.host_duds;
-    if (m.winner_id === m.host_id) hostAgg.wins += 1;
-
-    if (m.guest_id) {
-      const guestAgg = ensureStudent(m.guest_id, m.guest_name ?? "Student");
-      guestAgg.matchesPlayed += 1;
-      guestAgg.shotsFired += m.guest_shots_fired;
-      guestAgg.intercepts += m.guest_intercepts;
-      guestAgg.duds += m.guest_duds;
-      if (m.winner_id === m.guest_id) guestAgg.wins += 1;
-    }
-  }
-
-  const topMissedWords = Array.from(missedMap.values()).sort((a, b) => b.missCount - a.missCount);
-  const studentStats = Array.from(studentMap.values()).sort(
-    (a, b) => b.matchesPlayed - a.matchesPlayed || b.wins - a.wins,
-  );
-  const avgInterceptRatePct =
-    totalShotsFired > 0 ? Math.round((totalIntercepts / totalShotsFired) * 100) : 0;
+  const view = buildVocabBattleReportView(matches, missedWords, "all");
 
   return {
-    matches,
-    missedWords,
-    topMissedWords,
-    studentStats,
-    summary: {
-      totalMatches: matches.length,
-      totalShotsFired,
-      totalIntercepts,
-      avgInterceptRatePct,
-      totalMissedWords: missedWords.length,
-    },
+    matches: view.matches,
+    missedWords: view.missedWords,
+    topMissedWords: view.topMissedWords,
+    studentStats: view.studentStats,
+    summary: view.summary,
   };
 }
 
@@ -637,6 +542,8 @@ export interface StudentVocabBattleHistory {
   summary: {
     totalMatches: number;
     wins: number;
+    losses: number;
+    draws: number;
     intercepts: number;
     missedCount: number;
   };
@@ -675,25 +582,12 @@ export async function fetchStudentVocabBattleHistory(
     missedRowsByMatchId[row.match_id].push(row);
   }
 
-  let wins = 0;
-  let intercepts = 0;
-  for (const m of matches) {
-    if (m.winner_id === studentId) wins += 1;
-    if (m.host_id === studentId) intercepts += m.host_intercepts;
-    else if (m.guest_id === studentId) intercepts += m.guest_intercepts;
-  }
-
-  const missedByStudent = missedRows.filter((r) => r.defender_id === studentId).length;
+  const summary = computeStudentBattleSummary(matches, missedRows, studentId);
 
   return {
     matches,
     missedWordsByMatchId: missedRowsByMatchId,
     missedRowsByMatchId,
-    summary: {
-      totalMatches: matches.length,
-      wins,
-      intercepts,
-      missedCount: missedByStudent,
-    },
+    summary,
   };
 }
