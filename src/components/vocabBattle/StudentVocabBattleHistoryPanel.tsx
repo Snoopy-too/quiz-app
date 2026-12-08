@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CheckCircle2, ChevronDown, ChevronUp, Shield, Swords, Trophy } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Shield,
+  Swords,
+  Trophy,
+  XCircle,
+} from "lucide-react";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Skeleton } from "../ui";
 import {
   fetchStudentVocabBattleHistory,
@@ -80,7 +88,7 @@ export default function StudentVocabBattleHistoryPanel({
   return (
     <div className="space-y-6">
       {/* Stats Row */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardBody className="flex items-center justify-between">
             <div>
@@ -88,6 +96,11 @@ export default function StudentVocabBattleHistoryPanel({
                 {t("vocabBattle.results.battlesPlayed", "Battles played")}
               </p>
               <p className="mt-1 text-2xl font-bold text-ink">{history.summary.totalMatches}</p>
+              {history.summary.draws > 0 && (
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  {history.summary.draws} {t("vocabBattle.reports.drawsCol", "Draws")}
+                </p>
+              )}
             </div>
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-50 text-brand-600">
               <Swords className="h-5 w-5" aria-hidden="true" />
@@ -105,6 +118,20 @@ export default function StudentVocabBattleHistoryPanel({
             </div>
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-success-600">
               <Trophy className="h-5 w-5" aria-hidden="true" />
+            </span>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardBody className="flex items-center justify-between">
+            <div>
+              <p className="text-xs font-medium text-ink-muted">
+                {t("vocabBattle.reports.lossesCol", "Losses")}
+              </p>
+              <p className="mt-1 text-2xl font-bold text-danger-600">{history.summary.losses}</p>
+            </div>
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-danger-600/10 text-danger-600">
+              <XCircle className="h-5 w-5" aria-hidden="true" />
             </span>
           </CardBody>
         </Card>
