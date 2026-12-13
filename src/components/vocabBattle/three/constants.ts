@@ -9,7 +9,7 @@ export const OWN_SHIP_X = -2.8;
 export const ENEMY_SHIP_X = 2.8;
 
 export const WATER_PLANE_SIZE = 280;
-export const WATER_SEGMENTS = 128;
+export const WATER_SEGMENTS = 64;
 
 // Visual sun direction (low golden afternoon azimuth over horizon)
 export const SUN_VISUAL_DIR = [12, 8.5, -44] as const;

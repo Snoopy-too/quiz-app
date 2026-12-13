@@ -34,77 +34,81 @@ export default function ThemeSelector({
   const [deleteError, setDeleteError] = useState(null);
 
   useEffect(() => {
-    fetchCurrentUser();
-  }, []);
+    let cancelled = false;
 
-  useEffect(() => {
-    if (currentUserId !== null) {
-      fetchThemes();
-    }
-  }, [currentUserId]);
+    const loadInitialThemes = async () => {
+      try {
+        const [authRes, globalRes] = await Promise.all([
+          supabase.auth.getUser(),
+          supabase
+            .from("themes")
+            .select("*")
+            .or("created_by.is.null,is_default.eq.true")
+            .order("is_default", { ascending: false })
+            .order("name", { ascending: true }),
+        ]);
 
-  const fetchCurrentUser = async () => {
-    const { data } = await supabase.auth.getUser();
-    setCurrentUserId(data?.user?.id || null);
-  };
+        if (cancelled) return;
+        const userId = authRes?.data?.user?.id || null;
+        setCurrentUserId(userId);
 
-  const fetchThemes = async () => {
-    try {
-      // Fetch global themes (no created_by or is_default)
-      const { data: globalData, error: globalError } = await supabase
-        .from("themes")
-        .select("*")
-        .or("created_by.is.null,is_default.eq.true")
-        .order("is_default", { ascending: false })
-        .order("name", { ascending: true });
+        if (globalRes.error) throw globalRes.error;
+        const globalData = globalRes.data || [];
 
-      if (globalError) throw globalError;
+        let userData = [];
+        if (userId) {
+          const { data: userThemesData, error: userError } = await supabase
+            .from("themes")
+            .select("*")
+            .eq("created_by", userId)
+            .order("created_at", { ascending: false });
 
-      // Fetch user's custom themes
-      let userData = [];
-      if (currentUserId) {
-        const { data: userThemesData, error: userError } = await supabase
-          .from("themes")
-          .select("*")
-          .eq("created_by", currentUserId)
-          .order("created_at", { ascending: false });
+          if (!userError) {
+            userData = userThemesData || [];
+          }
+        }
 
-        if (!userError) {
-          userData = userThemesData || [];
+        if (cancelled) return;
+
+        // Deduplicate global themes
+        const uniqueMap = new Map();
+        globalData.forEach((theme) => {
+          const key = [
+            theme.name?.trim().toLowerCase(),
+            theme.background_image_url || "",
+            theme.primary_color || "",
+            theme.secondary_color || "",
+          ].join("|");
+
+          if (!uniqueMap.has(key)) {
+            uniqueMap.set(key, theme);
+          }
+        });
+
+        const uniqueGlobalThemes = Array.from(uniqueMap.values());
+        uniqueGlobalThemes.sort((a, b) => {
+          if (a.is_default === b.is_default) {
+            return (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" });
+          }
+          return a.is_default ? -1 : 1;
+        });
+
+        setThemes(uniqueGlobalThemes);
+        setUserThemes(userData);
+      } catch (err) {
+        console.error("Error fetching themes:", err);
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
         }
       }
+    };
 
-      // Deduplicate global themes
-      const uniqueMap = new Map();
-      (globalData || []).forEach((theme) => {
-        const key = [
-          theme.name?.trim().toLowerCase(),
-          theme.background_image_url || "",
-          theme.primary_color || "",
-          theme.secondary_color || "",
-        ].join("|");
-
-        if (!uniqueMap.has(key)) {
-          uniqueMap.set(key, theme);
-        }
-      });
-
-      const uniqueGlobalThemes = Array.from(uniqueMap.values());
-      uniqueGlobalThemes.sort((a, b) => {
-        if (a.is_default === b.is_default) {
-          return (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" });
-        }
-        return a.is_default ? -1 : 1;
-      });
-
-      setThemes(uniqueGlobalThemes);
-      setUserThemes(userData);
-    } catch (err) {
-      console.error("Error fetching themes:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    loadInitialThemes();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleThemeSelect = (themeId) => {
     onCustomBackgroundChange?.(null);

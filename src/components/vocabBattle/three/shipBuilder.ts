@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { VOCAB_BATTLE_PALETTE } from "../../../theme/vocabBattlePalette";
 import { getWaveHeight } from "./constants";
 
@@ -20,6 +21,47 @@ export interface BattleshipRig {
 
 function toCssHex(colorInt: number): string {
   return `#${colorInt.toString(16).padStart(6, "0")}`;
+}
+
+function prepareShipPartGeometry(
+  sourceGeom: THREE.BufferGeometry,
+  matrix?: THREE.Matrix4,
+  colorHex?: number,
+): THREE.BufferGeometry {
+  const geom = sourceGeom.index ? sourceGeom.toNonIndexed() : sourceGeom.clone();
+  if (geom !== sourceGeom) {
+    sourceGeom.dispose();
+  }
+  if (geom.getAttribute("uv")) {
+    geom.deleteAttribute("uv");
+  }
+  if (!geom.getAttribute("normal")) {
+    geom.computeVertexNormals();
+  }
+  if (matrix) {
+    geom.applyMatrix4(matrix);
+  }
+  if (colorHex !== undefined) {
+    const pos = geom.getAttribute("position");
+    const count = pos.count;
+    const colors = new Float32Array(count * 3);
+    const c = new THREE.Color(colorHex);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+    geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  }
+  return geom;
+}
+
+function mergeShipGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) {
+    p.dispose();
+  }
+  return merged ?? new THREE.BufferGeometry();
 }
 
 function createExtrudedHullPart(
@@ -179,28 +221,16 @@ export function createBattleship(options: {
     metalness: 0.22,
     flatShading: true,
   });
-  const lowerHullMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.hullAntiFouling,
-    roughness: 0.58,
+  const matteShipMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.56,
     metalness: 0.16,
-    flatShading: true,
-  });
-  const deckMat = new THREE.MeshStandardMaterial({
-    color: deckColor,
-    roughness: 0.68,
-    metalness: 0.14,
     flatShading: true,
   });
   const accentMat = new THREE.MeshStandardMaterial({
     color: accentColor,
     roughness: 0.38,
     metalness: 0.28,
-    flatShading: true,
-  });
-  const stripeMat = new THREE.MeshStandardMaterial({
-    color: stripeColor,
-    roughness: 0.55,
-    metalness: 0.1,
     flatShading: true,
   });
   const metalDarkMat = new THREE.MeshStandardMaterial({
@@ -228,16 +258,6 @@ export function createBattleship(options: {
     roughness: 0.58,
     metalness: 0.05,
     side: THREE.DoubleSide,
-    flatShading: true,
-  });
-  const lifeboatMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.lifeboatWhite,
-    roughness: 0.6,
-    flatShading: true,
-  });
-  const lifeboatCoverMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.lifeboatCover,
-    roughness: 0.7,
     flatShading: true,
   });
   const portLightMat = new THREE.MeshStandardMaterial({
@@ -285,16 +305,57 @@ export function createBattleship(options: {
   const vessel = new THREE.Group();
   root.add(vessel);
 
-  // 1. Sleek Composite Extruded Warship Hull (3 tiers)
-  const lowerHull = new THREE.Mesh(createExtrudedHullPart(0.985, 0.46, 0.04, 0.04), lowerHullMat);
-  lowerHull.position.y = -0.28;
-  lowerHull.castShadow = true;
-  lowerHull.receiveShadow = true;
-  vessel.add(lowerHull);
+  // Collect static parts on `vessel` into 3 merged meshes (matte vertex-colored, metalLight, metalDark)
+  const matteParts: THREE.BufferGeometry[] = [];
+  const metalLightParts: THREE.BufferGeometry[] = [];
+  const metalDarkParts: THREE.BufferGeometry[] = [];
+  const tmpM4 = new THREE.Matrix4();
+  const tmpPos = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const tmpEuler = new THREE.Euler();
+  const unitScale = new THREE.Vector3(1, 1, 1);
 
-  const waterlineStripe = new THREE.Mesh(createExtrudedHullPart(1.015, 0.14, 0.0, 0.0), stripeMat);
-  waterlineStripe.position.y = 0.24;
-  vessel.add(waterlineStripe);
+  const pushMattePart = (
+    geom: THREE.BufferGeometry,
+    color: number,
+    x: number,
+    y: number,
+    z: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+  ) => {
+    tmpEuler.set(rx, ry, rz);
+    tmpQuat.setFromEuler(tmpEuler);
+    tmpM4.compose(tmpPos.set(x, y, z), tmpQuat, unitScale);
+    matteParts.push(prepareShipPartGeometry(geom, tmpM4, color));
+  };
+
+  const pushMetalPart = (
+    target: THREE.BufferGeometry[],
+    geom: THREE.BufferGeometry,
+    x: number,
+    y: number,
+    z: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+  ) => {
+    tmpEuler.set(rx, ry, rz);
+    tmpQuat.setFromEuler(tmpEuler);
+    tmpM4.compose(tmpPos.set(x, y, z), tmpQuat, unitScale);
+    target.push(prepareShipPartGeometry(geom, tmpM4));
+  };
+
+  // 1. Sleek Composite Extruded Warship Hull (3 tiers; upperHull stays separate for hit flash)
+  pushMattePart(
+    createExtrudedHullPart(0.985, 0.46, 0.04, 0.04),
+    VOCAB_BATTLE_PALETTE.hullAntiFouling,
+    0,
+    -0.28,
+    0,
+  );
+  pushMattePart(createExtrudedHullPart(1.015, 0.14, 0.0, 0.0), stripeColor, 0, 0.24, 0);
 
   const upperHull = new THREE.Mesh(createExtrudedHullPart(1.0, 0.78, 0.05, 0.05), hullMat);
   upperHull.position.y = 0.36;
@@ -303,10 +364,7 @@ export function createBattleship(options: {
   vessel.add(upperHull);
 
   // Main upper deck inset
-  const mainDeck = new THREE.Mesh(createExtrudedHullPart(0.92, 0.08, 0.01, 0.01), deckMat);
-  mainDeck.position.y = 1.22;
-  mainDeck.receiveShadow = true;
-  vessel.add(mainDeck);
+  pushMattePart(createExtrudedHullPart(0.92, 0.08, 0.01, 0.01), deckColor, 0, 1.22, 0);
 
   // Rear helipad plate
   const helipad = new THREE.Mesh(new THREE.PlaneGeometry(1.65, 1.65), helipadMat);
@@ -316,76 +374,63 @@ export function createBattleship(options: {
   vessel.add(helipad);
 
   // Raised forecastle deck
-  const foreDeck = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.22, 2.35), deckMat);
-  foreDeck.position.set(0, 1.38, -1.95);
-  foreDeck.castShadow = true;
-  foreDeck.receiveShadow = true;
-  vessel.add(foreDeck);
-
-  const foreTrim = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.08, 2.4), accentMat);
-  foreTrim.position.set(0, 1.49, -1.95);
-  vessel.add(foreTrim);
+  pushMattePart(new THREE.BoxGeometry(1.7, 0.22, 2.35), deckColor, 0, 1.38, -1.95);
+  pushMattePart(new THREE.BoxGeometry(1.76, 0.08, 2.4), accentColor, 0, 1.49, -1.95);
 
   // Side deck bulwarks / handrails along midships
   for (const side of [-1, 1]) {
-    const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 4.1), metalLightMat);
-    railTop.position.set(side * 1.12, 1.54, 0.55);
-    vessel.add(railTop);
+    pushMetalPart(metalLightParts, new THREE.BoxGeometry(0.05, 0.05, 4.1), side * 1.12, 1.54, 0.55);
     for (const zPost of [-1.35, -0.4, 0.55, 1.5, 2.45]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.24, 0.04), metalLightMat);
-      post.position.set(side * 1.12, 1.42, zPost);
-      vessel.add(post);
+      pushMetalPart(
+        metalLightParts,
+        new THREE.BoxGeometry(0.04, 0.24, 0.04),
+        side * 1.12,
+        1.42,
+        zPost,
+      );
     }
   }
 
   // Twin lifeboats on port & starboard davits
   for (const side of [-1, 1]) {
-    const boatGroup = new THREE.Group();
-    boatGroup.position.set(side * 1.02, 1.58, 1.05);
-
-    const boatHull = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.16, 0.72), lifeboatMat);
-    boatHull.castShadow = true;
-    boatGroup.add(boatHull);
-
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 0.52), lifeboatCoverMat);
-    canopy.position.y = 0.11;
-    boatGroup.add(canopy);
-
+    const bx = side * 1.02;
+    const by = 1.58;
+    const bz = 1.05;
+    pushMattePart(
+      new THREE.BoxGeometry(0.26, 0.16, 0.72),
+      VOCAB_BATTLE_PALETTE.lifeboatWhite,
+      bx,
+      by,
+      bz,
+    );
+    pushMattePart(
+      new THREE.BoxGeometry(0.24, 0.09, 0.52),
+      VOCAB_BATTLE_PALETTE.lifeboatCover,
+      bx,
+      by + 0.11,
+      bz,
+    );
     for (const zDavit of [-0.26, 0.26]) {
-      const davit = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.05), metalLightMat);
-      davit.position.set(-side * 0.09, -0.05, zDavit);
-      boatGroup.add(davit);
+      pushMetalPart(
+        metalLightParts,
+        new THREE.BoxGeometry(0.18, 0.06, 0.05),
+        bx - side * 0.09,
+        by - 0.05,
+        bz + zDavit,
+      );
     }
-    vessel.add(boatGroup);
   }
 
   // Layered Bridge Superstructure + Bridge Wings + Navigation Lamps
-  const bridgeLower = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.88, 2.05), stripeMat);
-  bridgeLower.position.set(0, 1.74, 0.35);
-  bridgeLower.castShadow = true;
-  bridgeLower.receiveShadow = true;
-  vessel.add(bridgeLower);
-
-  const bridgeUpper = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.72, 1.38), stripeMat);
-  bridgeUpper.position.set(0, 2.52, 0.12);
-  bridgeUpper.castShadow = true;
-  bridgeUpper.receiveShadow = true;
-  vessel.add(bridgeUpper);
+  pushMattePart(new THREE.BoxGeometry(1.56, 0.88, 2.05), stripeColor, 0, 1.74, 0.35);
+  pushMattePart(new THREE.BoxGeometry(1.2, 0.72, 1.38), stripeColor, 0, 2.52, 0.12);
 
   const bridgeWindow = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.26, 1.0), glassMat);
   bridgeWindow.position.set(0, 2.6, -0.04);
   vessel.add(bridgeWindow);
 
-  const bridgeCap = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.14, 1.46), accentMat);
-  bridgeCap.position.set(0, 2.94, 0.12);
-  bridgeCap.castShadow = true;
-  vessel.add(bridgeCap);
-
-  // Port & Starboard bridge wings + navigation lights
-  const bridgeWings = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.12, 0.46), stripeMat);
-  bridgeWings.position.set(0, 2.44, -0.1);
-  bridgeWings.castShadow = true;
-  vessel.add(bridgeWings);
+  pushMattePart(new THREE.BoxGeometry(1.32, 0.14, 1.46), accentColor, 0, 2.94, 0.12);
+  pushMattePart(new THREE.BoxGeometry(2.05, 0.12, 0.46), stripeColor, 0, 2.44, -0.1);
 
   const portLamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 6, 6), portLightMat);
   portLamp.position.set(-1.04, 2.55, -0.12);
@@ -396,14 +441,8 @@ export function createBattleship(options: {
   vessel.add(starboardLamp);
 
   // Lattice Radar Mast, Yardarm & 3-segment Fluttering Pennant
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, 1.48, 6), metalLightMat);
-  mast.position.set(0, 3.7, 0.22);
-  mast.castShadow = true;
-  vessel.add(mast);
-
-  const yardarm = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.06, 0.06), metalLightMat);
-  yardarm.position.set(0, 3.78, 0.22);
-  vessel.add(yardarm);
+  pushMetalPart(metalLightParts, new THREE.CylinderGeometry(0.06, 0.1, 1.48, 6), 0, 3.7, 0.22);
+  pushMetalPart(metalLightParts, new THREE.BoxGeometry(1.15, 0.06, 0.06), 0, 3.78, 0.22);
 
   const radarBar = new THREE.Group();
   radarBar.position.set(0, 4.12, 0.22);
@@ -424,90 +463,146 @@ export function createBattleship(options: {
   }
   vessel.add(pennantPivot);
 
-  // Twin Angled Smokestacks with Faction Collar Bands
+  // Twin Angled Smokestacks with Faction Collar Bands (baked into vessel static meshes)
+  const stackTiltQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.12, 0, 0));
+  const stackLocalMat = new THREE.Matrix4();
+  const stackParentMat = new THREE.Matrix4();
+  const stackWorldMat = new THREE.Matrix4();
   for (const zOffset of [1.18, 1.88]) {
-    const stackGroup = new THREE.Group();
-    stackGroup.position.set(0, 2.2, zOffset);
-    stackGroup.rotation.x = 0.12;
+    stackParentMat.compose(tmpPos.set(0, 2.2, zOffset), stackTiltQuat, unitScale);
 
-    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 0.96, 8), metalDarkMat);
-    stack.position.y = 0.42;
-    stack.castShadow = true;
-    stackGroup.add(stack);
+    stackLocalMat.makeTranslation(0, 0.42, 0);
+    stackWorldMat.multiplyMatrices(stackParentMat, stackLocalMat);
+    metalDarkParts.push(
+      prepareShipPartGeometry(new THREE.CylinderGeometry(0.22, 0.3, 0.96, 8), stackWorldMat),
+    );
 
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.245, 0.26, 0.22, 8), accentMat);
-    band.position.y = 0.68;
-    stackGroup.add(band);
+    stackLocalMat.makeTranslation(0, 0.68, 0);
+    stackWorldMat.multiplyMatrices(stackParentMat, stackLocalMat);
+    matteParts.push(
+      prepareShipPartGeometry(
+        new THREE.CylinderGeometry(0.245, 0.26, 0.22, 8),
+        stackWorldMat,
+        accentColor,
+      ),
+    );
 
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.12, 8), metalDarkMat);
-    cap.position.y = 0.92;
-    stackGroup.add(cap);
-
-    vessel.add(stackGroup);
+    stackLocalMat.makeTranslation(0, 0.92, 0);
+    stackWorldMat.multiplyMatrices(stackParentMat, stackLocalMat);
+    metalDarkParts.push(
+      prepareShipPartGeometry(new THREE.CylinderGeometry(0.24, 0.24, 0.12, 8), stackWorldMat),
+    );
   }
 
-  // Fore & Aft Dual-Barrel Turrets with Recoil + Muzzle Flash
-  const buildTurret = (zPos: number, yPos: number, faceBack: boolean) => {
-    const turret = new THREE.Group();
-    turret.position.set(0, yPos, zPos);
-    if (faceBack) turret.rotation.y = Math.PI;
+  // Fore Dual-Barrel Turret (animated slew + recoil + muzzle flash)
+  pushMetalPart(metalDarkParts, new THREE.CylinderGeometry(0.46, 0.52, 0.18, 8), 0, 1.53 + 0.08, -2.22);
 
-    const barbette = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.52, 0.18, 8), metalDarkMat);
-    barbette.position.y = 0.08;
-    turret.add(barbette);
+  const foreTurretRoot = new THREE.Group();
+  foreTurretRoot.position.set(0, 1.53, -2.22);
+  vessel.add(foreTurretRoot);
 
-    const turretHead = new THREE.Group();
-    turretHead.position.y = 0.24;
-    turret.add(turretHead);
+  const turretHead = new THREE.Group();
+  turretHead.position.y = 0.24;
+  foreTurretRoot.add(turretHead);
 
-    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.42, 0.98), metalDarkMat);
-    housing.castShadow = true;
-    housing.receiveShadow = true;
-    turretHead.add(housing);
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.42, 0.98), metalDarkMat);
+  housing.castShadow = true;
+  housing.receiveShadow = true;
+  turretHead.add(housing);
 
-    const dome = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.15, 0.78), accentMat);
-    dome.position.y = 0.25;
-    turretHead.add(dome);
+  const dome = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.15, 0.78), accentMat);
+  dome.position.y = 0.25;
+  turretHead.add(dome);
 
-    // Side rangefinder ears
-    const rangefinder = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.14, 0.16), metalLightMat);
-    rangefinder.position.set(0, 0.08, 0.15);
-    turretHead.add(rangefinder);
+  const rangefinder = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.14, 0.16), metalLightMat);
+  rangefinder.position.set(0, 0.08, 0.15);
+  turretHead.add(rangefinder);
 
-    const barrelsGroup = new THREE.Group();
-    turretHead.add(barrelsGroup);
+  const barrelsGroup = new THREE.Group();
+  turretHead.add(barrelsGroup);
 
-    for (const xBarrel of [-0.19, 0.19]) {
-      const barrel = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.055, 0.085, 1.24, 8),
-        metalLightMat,
-      );
-      barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(xBarrel, 0.05, -0.84);
-      barrel.castShadow = true;
-      barrelsGroup.add(barrel);
+  const foreBarrelParts: THREE.BufferGeometry[] = [];
+  const foreBrakeParts: THREE.BufferGeometry[] = [];
+  for (const xBarrel of [-0.19, 0.19]) {
+    pushMetalPart(
+      foreBarrelParts,
+      new THREE.CylinderGeometry(0.055, 0.085, 1.24, 8),
+      xBarrel,
+      0.05,
+      -0.84,
+      Math.PI / 2,
+      0,
+      0,
+    );
+    pushMetalPart(
+      foreBrakeParts,
+      new THREE.CylinderGeometry(0.08, 0.08, 0.14, 8),
+      xBarrel,
+      0.05,
+      -1.44,
+      Math.PI / 2,
+      0,
+      0,
+    );
+  }
+  const mergedForeBarrels = new THREE.Mesh(mergeShipGeometries(foreBarrelParts), metalLightMat);
+  mergedForeBarrels.castShadow = true;
+  barrelsGroup.add(mergedForeBarrels);
+  barrelsGroup.add(new THREE.Mesh(mergeShipGeometries(foreBrakeParts), metalDarkMat));
 
-      const brake = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.14, 8), metalDarkMat);
-      brake.rotation.x = Math.PI / 2;
-      brake.position.set(xBarrel, 0.05, -1.44);
-      barrelsGroup.add(brake);
-    }
+  const muzzleFlash = new THREE.Group();
+  muzzleFlash.position.set(0, 0.05, -1.58);
+  muzzleFlash.visible = false;
+  const flashA = new THREE.Mesh(new THREE.IcosahedronGeometry(0.32, 0), muzzleMat);
+  flashA.scale.set(1.2, 0.9, 1.8);
+  muzzleFlash.add(flashA);
+  barrelsGroup.add(muzzleFlash);
 
-    const muzzleFlash = new THREE.Group();
-    muzzleFlash.position.set(0, 0.05, -1.58);
-    muzzleFlash.visible = false;
-    const flashA = new THREE.Mesh(new THREE.IcosahedronGeometry(0.32, 0), muzzleMat);
-    flashA.scale.set(1.2, 0.9, 1.8);
-    muzzleFlash.add(flashA);
-    barrelsGroup.add(muzzleFlash);
+  const foreTurret = { turret: foreTurretRoot, turretHead, barrelsGroup, muzzleFlash };
 
-    return { turret, turretHead, barrelsGroup, muzzleFlash };
-  };
+  // Aft Dual-Barrel Turret (static, baked directly into merged vessel meshes)
+  const aftZ = 2.38;
+  const aftY = 1.32;
+  pushMetalPart(metalDarkParts, new THREE.CylinderGeometry(0.46, 0.52, 0.18, 8), 0, aftY + 0.08, aftZ);
+  pushMetalPart(metalDarkParts, new THREE.BoxGeometry(0.94, 0.42, 0.98), 0, aftY + 0.24, aftZ);
+  pushMattePart(new THREE.BoxGeometry(0.76, 0.15, 0.78), accentColor, 0, aftY + 0.49, aftZ);
+  pushMetalPart(metalLightParts, new THREE.BoxGeometry(1.12, 0.14, 0.16), 0, aftY + 0.32, aftZ - 0.15);
+  for (const xBarrel of [-0.19, 0.19]) {
+    pushMetalPart(
+      metalLightParts,
+      new THREE.CylinderGeometry(0.055, 0.085, 1.24, 8),
+      xBarrel,
+      aftY + 0.29,
+      aftZ + 0.84,
+      Math.PI / 2,
+      0,
+      0,
+    );
+    pushMetalPart(
+      metalDarkParts,
+      new THREE.CylinderGeometry(0.08, 0.08, 0.14, 8),
+      xBarrel,
+      aftY + 0.29,
+      aftZ + 1.44,
+      Math.PI / 2,
+      0,
+      0,
+    );
+  }
 
-  const foreTurret = buildTurret(-2.22, 1.53, false);
-  const aftTurret = buildTurret(2.38, 1.32, true);
-  vessel.add(foreTurret.turret);
-  vessel.add(aftTurret.turret);
+  const mergedMatteMesh = new THREE.Mesh(mergeShipGeometries(matteParts), matteShipMat);
+  mergedMatteMesh.castShadow = true;
+  mergedMatteMesh.receiveShadow = true;
+  vessel.add(mergedMatteMesh);
+
+  const mergedMetalLightMesh = new THREE.Mesh(mergeShipGeometries(metalLightParts), metalLightMat);
+  mergedMetalLightMesh.castShadow = true;
+  vessel.add(mergedMetalLightMesh);
+
+  const mergedMetalDarkMesh = new THREE.Mesh(mergeShipGeometries(metalDarkParts), metalDarkMat);
+  mergedMetalDarkMesh.castShadow = true;
+  mergedMetalDarkMesh.receiveShadow = true;
+  vessel.add(mergedMetalDarkMesh);
 
   // Animated Kelvin V-Wake & Stern Propeller Wash (conforms to wave height)
   const wakeGeom = new THREE.PlaneGeometry(6.6, 12.2, 4, 8);
@@ -755,35 +850,23 @@ export function createBattleship(options: {
   };
 
   const dispose = () => {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
+        geometries.add(obj.geometry);
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => materials.add(m));
+        } else {
+          materials.add(obj.material);
+        }
       }
     });
-    for (const p of smokePuffs) {
-      p.mat.dispose();
-    }
-    for (const e of emberPuffs) {
-      e.mat.dispose();
-    }
+    for (const g of geometries) g.dispose();
+    for (const m of materials) m.dispose();
+    damageGlowLight.dispose();
     helipadTex.dispose();
-    helipadMat.dispose();
     wakeTex.dispose();
-    wakeMat.dispose();
-    hullMat.dispose();
-    lowerHullMat.dispose();
-    deckMat.dispose();
-    accentMat.dispose();
-    stripeMat.dispose();
-    metalDarkMat.dispose();
-    metalLightMat.dispose();
-    glassMat.dispose();
-    pennantMat.dispose();
-    lifeboatMat.dispose();
-    lifeboatCoverMat.dispose();
-    portLightMat.dispose();
-    starboardLightMat.dispose();
-    muzzleMat.dispose();
   };
 
   return {

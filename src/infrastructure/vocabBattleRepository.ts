@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { supabase } from "../supabaseClient";
 import type { Database, Json } from "./database.types";
 import { broadcastTeacherBattleSettingsChanged } from "./vocabBattleRealtime";
@@ -85,6 +86,91 @@ function mapTeacherSettingsRow(row: TeacherSettingsRow): TeacherBattleSettingsRe
   };
 }
 
+function normalizeMatchStatus(status: string): VocabBattleMatchRecord["status"] {
+  if (status === "waiting" || status === "active" || status === "completed" || status === "cancelled") {
+    return status;
+  }
+  return "waiting";
+}
+
+const MATCH_REPORT_COLUMNS = [
+  "id",
+  "pin",
+  "teacher_id",
+  "school_id",
+  "vocab_list_id",
+  "vocab_list_title",
+  "game_mode",
+  "host_id",
+  "host_name",
+  "guest_id",
+  "guest_name",
+  "status",
+  "winner_id",
+  "host_hp_remaining",
+  "guest_hp_remaining",
+  "host_shots_fired",
+  "guest_shots_fired",
+  "host_intercepts",
+  "guest_intercepts",
+  "host_duds",
+  "guest_duds",
+  "total_turns",
+  "rematch_of_id",
+  "created_at",
+  "started_at",
+  "completed_at",
+  "snapshot_ship_health:settings_snapshot->shipHealth",
+].join(", ");
+
+type MatchReportRow = Omit<MatchRow, "settings_snapshot" | "live_state"> & {
+  snapshot_ship_health?: unknown;
+};
+
+function mapMatchReportRow(row: MatchReportRow): VocabBattleMatchRecord {
+  const rawShipHealth = Number(row.snapshot_ship_health);
+  const shipHealth =
+    Number.isFinite(rawShipHealth) && rawShipHealth >= 1 && rawShipHealth <= 15
+      ? Math.trunc(rawShipHealth)
+      : 5;
+
+  return {
+    id: row.id,
+    pin: row.pin,
+    teacher_id: row.teacher_id,
+    school_id: row.school_id,
+    vocab_list_id: row.vocab_list_id,
+    vocab_list_title: row.vocab_list_title,
+    game_mode: row.game_mode,
+    host_id: row.host_id,
+    host_name: row.host_name,
+    guest_id: row.guest_id,
+    guest_name: row.guest_name,
+    status: normalizeMatchStatus(row.status),
+    settings_snapshot: {
+      torpedoTravelSeconds: 12,
+      shipHealth,
+      defenseOptionCount: 12,
+      items: [],
+    },
+    live_state: null,
+    winner_id: row.winner_id,
+    host_hp_remaining: row.host_hp_remaining,
+    guest_hp_remaining: row.guest_hp_remaining,
+    host_shots_fired: row.host_shots_fired,
+    guest_shots_fired: row.guest_shots_fired,
+    host_intercepts: row.host_intercepts,
+    guest_intercepts: row.guest_intercepts,
+    host_duds: row.host_duds,
+    guest_duds: row.guest_duds,
+    total_turns: row.total_turns,
+    rematch_of_id: row.rematch_of_id,
+    created_at: row.created_at,
+    started_at: row.started_at,
+    completed_at: row.completed_at,
+  };
+}
+
 export function mapMatchRow(row: MatchRow): VocabBattleMatchRecord {
   const snapshotParsed = BattleSettingsSnapshotSchema.safeParse(row.settings_snapshot);
   const snapshot: BattleSettingsSnapshot = snapshotParsed.success
@@ -99,14 +185,6 @@ export function mapMatchRow(row: MatchRow): VocabBattleMatchRecord {
   const liveParsed = row.live_state ? LiveBattleStateSchema.safeParse(row.live_state) : null;
   const liveState: LiveBattleState | null = liveParsed?.success ? liveParsed.data : null;
 
-  const status =
-    row.status === "waiting" ||
-    row.status === "active" ||
-    row.status === "completed" ||
-    row.status === "cancelled"
-      ? row.status
-      : "waiting";
-
   return {
     id: row.id,
     pin: row.pin,
@@ -119,7 +197,7 @@ export function mapMatchRow(row: MatchRow): VocabBattleMatchRecord {
     host_name: row.host_name,
     guest_id: row.guest_id,
     guest_name: row.guest_name,
-    status,
+    status: normalizeMatchStatus(row.status),
     settings_snapshot: snapshot,
     live_state: liveState,
     winner_id: row.winner_id,
@@ -338,31 +416,38 @@ export async function fetchActiveTeacherBattlePreview(
 ): Promise<ActiveTeacherBattlePreview | null> {
   if (!teacherId) return null;
 
-  const { data: settings, error: settingsErr } = await supabase
+  const { data, error } = await supabase
     .from("teacher_battle_settings")
-    .select("*")
+    .select(
+      "active_vocab_list_id, torpedo_travel_seconds, ship_health, defense_option_count, vocab_lists(id, title, item_count)",
+    )
     .eq("teacher_id", teacherId)
     .maybeSingle();
 
-  if (settingsErr) throw settingsErr;
-  if (!settings || !settings.active_vocab_list_id) return null;
+  if (error) throw error;
+  if (!data || !data.active_vocab_list_id) return null;
 
-  const { data: list, error: listErr } = await supabase
-    .from("vocab_lists")
-    .select("id, title, item_count")
-    .eq("id", settings.active_vocab_list_id)
-    .maybeSingle();
+  const row = data as unknown as {
+    active_vocab_list_id: string;
+    torpedo_travel_seconds: number;
+    ship_health: number;
+    defense_option_count: number;
+    vocab_lists?:
+      | { id: string; title: string; item_count: number | null }
+      | Array<{ id: string; title: string; item_count: number | null }>
+      | null;
+  };
 
-  if (listErr) throw listErr;
+  const list = Array.isArray(row.vocab_lists) ? row.vocab_lists[0] : row.vocab_lists;
   if (!list || (list.item_count ?? 0) < 1) return null;
 
   return {
     listId: list.id,
     listTitle: list.title,
     wordCount: list.item_count ?? 0,
-    torpedoTravelSeconds: settings.torpedo_travel_seconds,
-    shipHealth: settings.ship_health,
-    defenseOptionCount: settings.defense_option_count,
+    torpedoTravelSeconds: row.torpedo_travel_seconds,
+    shipHealth: row.ship_health,
+    defenseOptionCount: row.defense_option_count,
   };
 }
 
@@ -392,6 +477,30 @@ export async function createBattleRematch(
   });
   if (error) throw error;
   return mapMatchRow(data);
+}
+
+const BattleMatchStatusSchema = z.object({
+  id: z.string(),
+  status: z.enum(["waiting", "active", "completed", "cancelled"]),
+  guest_id: z.string().nullable(),
+  guest_name: z.string().nullable(),
+});
+
+export type BattleMatchStatusSummary = z.infer<typeof BattleMatchStatusSchema>;
+
+export async function fetchBattleMatchStatus(
+  matchId: string,
+): Promise<BattleMatchStatusSummary | null> {
+  const { data, error } = await supabase
+    .from("vocab_battle_matches")
+    .select("id, status, guest_id, guest_name")
+    .eq("id", matchId)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+  const parsed = BattleMatchStatusSchema.safeParse(data);
+  return parsed.success ? parsed.data : null;
 }
 
 export async function fetchBattleMatchById(
@@ -506,7 +615,7 @@ export async function fetchTeacherVocabBattleReport(
   const [matchesRes, missedRes] = await Promise.all([
     supabase
       .from("vocab_battle_matches")
-      .select("*")
+      .select(MATCH_REPORT_COLUMNS)
       .eq("teacher_id", teacherId)
       .eq("status", "completed")
       .order("completed_at", { ascending: false })
@@ -522,7 +631,7 @@ export async function fetchTeacherVocabBattleReport(
   if (matchesRes.error) throw matchesRes.error;
   if (missedRes.error) throw missedRes.error;
 
-  const matches = (matchesRes.data ?? []).map(mapMatchRow);
+  const matches = ((matchesRes.data ?? []) as unknown as MatchReportRow[]).map(mapMatchReportRow);
   const missedWords = (missedRes.data ?? []).map(mapMissedWordRow);
   const view = buildVocabBattleReportView(matches, missedWords, "all");
 
@@ -555,7 +664,7 @@ export async function fetchStudentVocabBattleHistory(
   const [matchesRes, missedRes] = await Promise.all([
     supabase
       .from("vocab_battle_matches")
-      .select("*")
+      .select(MATCH_REPORT_COLUMNS)
       .or(`host_id.eq.${studentId},guest_id.eq.${studentId}`)
       .eq("status", "completed")
       .order("completed_at", { ascending: false })
@@ -571,7 +680,7 @@ export async function fetchStudentVocabBattleHistory(
   if (matchesRes.error) throw matchesRes.error;
   if (missedRes.error) throw missedRes.error;
 
-  const matches = (matchesRes.data ?? []).map(mapMatchRow);
+  const matches = ((matchesRes.data ?? []) as unknown as MatchReportRow[]).map(mapMatchReportRow);
   const missedRows = (missedRes.data ?? []).map(mapMissedWordRow);
   const missedRowsByMatchId: Record<string, VocabBattleMissedWordRow[]> = {};
 

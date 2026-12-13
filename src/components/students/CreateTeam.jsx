@@ -73,12 +73,15 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
     }
   };
 
-  // Poll live team members while on the team code display screen
+  // Poll live team members while on the team code display screen (paused when tab hidden)
   useEffect(() => {
     if (!showTeamCode || !createdTeam?.id) return;
 
     let isMounted = true;
     const fetchMembers = async () => {
+      if (!isMounted) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+
       try {
         const { data, error: membersErr } = await supabase
           .from("team_members")
@@ -93,11 +96,20 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        fetchMembers();
+      }
+    };
+
     fetchMembers();
     const interval = setInterval(fetchMembers, 3000);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
       isMounted = false;
       clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [showTeamCode, createdTeam?.id, t]);
 

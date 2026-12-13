@@ -28,6 +28,14 @@ export interface LoadedQuizBundle {
   theme: QuizTheme | null;
 }
 
+function isMissingRpcError(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+): boolean {
+  if (!error) return false;
+  if (error.code === "42883" || error.code === "PGRST202") return true;
+  return /Could not find the function/i.test(error.message || "");
+}
+
 function normalizeOptions(rawOptions: Json | null, isSurvey = false): QuestionOption[] {
   if (!Array.isArray(rawOptions)) {
     return [
@@ -114,16 +122,25 @@ export async function fetchDefaultTheme(): Promise<QuizTheme | null> {
 }
 
 export async function loadQuizForEditor(quizId: string): Promise<LoadedQuizBundle> {
-  const { data: quizData, error: quizError } = await supabase
-    .from("quizzes")
-    .select(
-      "id, title, created_by, theme_id, background_image_url, folder_id, is_template, is_public, is_global, is_course_material, is_survey",
-    )
-    .eq("id", quizId)
-    .single();
+  const [quizRes, questionsRes] = await Promise.all([
+    supabase
+      .from("quizzes")
+      .select(
+        "id, title, created_by, theme_id, background_image_url, folder_id, is_template, is_public, is_global, is_course_material, is_survey",
+      )
+      .eq("id", quizId)
+      .single(),
+    supabase
+      .from("questions")
+      .select("id, question_text, question_type, time_limit, points, image_url, video_url, gif_url, options, order_index")
+      .eq("quiz_id", quizId)
+      .order("order_index", { ascending: true }),
+  ]);
 
-  if (quizError) throw quizError;
-  const quizRow = quizData as Pick<
+  if (quizRes.error) throw quizRes.error;
+  if (questionsRes.error) throw questionsRes.error;
+
+  const quizRow = quizRes.data as Pick<
     QuizRow,
     | "id"
     | "title"
@@ -137,14 +154,7 @@ export async function loadQuizForEditor(quizId: string): Promise<LoadedQuizBundl
     | "is_course_material"
     | "is_survey"
   >;
-
-  const { data: questionsData, error: questionsError } = await supabase
-    .from("questions")
-    .select("id, question_text, question_type, time_limit, points, image_url, video_url, gif_url, options, order_index")
-    .eq("quiz_id", quizId)
-    .order("order_index", { ascending: true });
-
-  if (questionsError) throw questionsError;
+  const questionsData = questionsRes.data;
 
   const isSurvey = Boolean(quizRow.is_survey);
   const metadata = EditorQuizMetadataSchema.parse({
@@ -345,11 +355,16 @@ export async function insertQuestionsBatchInDb(
   questions: EditorQuestion[],
   startingOrderIndex: number,
   isSurvey = false,
+  explicitOrderIndices?: number[],
 ): Promise<EditorQuestion[]> {
   if (questions.length === 0) return [];
   const payloads: QuestionInsert[] = questions.map((q, idx) => ({
     quiz_id: quizId,
-    ...sanitizeQuestionPayload(q, startingOrderIndex + idx, isSurvey),
+    ...sanitizeQuestionPayload(
+      q,
+      explicitOrderIndices ? explicitOrderIndices[idx] : startingOrderIndex + idx,
+      isSurvey,
+    ),
   }));
 
   const { data, error } = await supabase
@@ -380,15 +395,35 @@ export async function deleteQuestionInDb(questionId: string): Promise<void> {
   if (error) throw error;
 }
 
-export async function reorderQuestionsInDb(orderedQuestionIds: string[]): Promise<void> {
-  for (let index = 0; index < orderedQuestionIds.length; index += 1) {
-    const id = orderedQuestionIds[index];
-    const { error } = await supabase
-      .from("questions")
-      .update({ order_index: index })
-      .eq("id", id);
-    if (error) throw error;
+export async function reorderQuestionsInDb(
+  quizIdOrIds: string | string[],
+  maybeOrderedQuestionIds?: string[],
+): Promise<void> {
+  const quizId = typeof quizIdOrIds === "string" ? quizIdOrIds : null;
+  const orderedQuestionIds = Array.isArray(quizIdOrIds)
+    ? quizIdOrIds
+    : (maybeOrderedQuestionIds ?? []);
+
+  if (orderedQuestionIds.length === 0) return;
+
+  if (quizId) {
+    const { error: rpcError } = await supabase.rpc("reorder_quiz_questions", {
+      p_quiz_id: quizId,
+      p_question_ids: orderedQuestionIds,
+    });
+    if (!rpcError) return;
+    if (!isMissingRpcError(rpcError)) throw rpcError;
   }
+
+  await Promise.all(
+    orderedQuestionIds.map(async (id, index) => {
+      const { error } = await supabase
+        .from("questions")
+        .update({ order_index: index })
+        .eq("id", id);
+      if (error) throw error;
+    }),
+  );
 }
 
 export async function bulkUpdateQuestionsInDb(

@@ -13,9 +13,37 @@ import { clearActiveSession, getActiveSession } from "../utils/sessionPersistenc
 
 const ACTIVE_SESSION_STATUSES = ["waiting", "active", "question_active", "showing_results"];
 
+function isMissingRpcError(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+): boolean {
+  if (!error) return false;
+  if (error.code === "42883" || error.code === "PGRST202") return true;
+  return /Could not find the function/i.test(error.message || "");
+}
+
+function readEmbeddedCount(
+  rows: Array<{ count?: number; id?: string }> | null | undefined,
+): number {
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+  if (typeof rows[0]?.count === "number") return rows[0].count;
+  return rows.length;
+}
+
 export async function fetchTeacherDashboardSummary(
   teacherId: string,
 ): Promise<TeacherDashboardSummary> {
+  const { data: rpcData, error: rpcError } = await supabase.rpc(
+    "get_teacher_dashboard_summary",
+    { p_teacher_id: teacherId },
+  );
+
+  if (!rpcError && rpcData) {
+    return TeacherDashboardSummarySchema.parse(rpcData);
+  }
+  if (rpcError && !isMissingRpcError(rpcError)) {
+    throw rpcError;
+  }
+
   const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const nowIso = new Date().toISOString();
   const nextWeekIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -23,7 +51,7 @@ export async function fetchTeacherDashboardSummary(
   const [quizzesRes, studentsRes, liveRes, assignmentsRes, recentSessionsRes] = await Promise.all([
     supabase
       .from("quizzes")
-      .select("id, title, created_at, questions(id), quiz_sessions(created_at, status)")
+      .select("id, title, created_at, questions(count), quiz_sessions(created_at, status)")
       .eq("created_by", teacherId)
       .order("created_at", { ascending: false }),
     supabase
@@ -33,7 +61,7 @@ export async function fetchTeacherDashboardSummary(
       .eq("role", "student"),
     supabase
       .from("quiz_sessions")
-      .select("id, pin, status, created_at, quizzes(title), session_participants(id)")
+      .select("id, pin, status, created_at, quizzes(title), session_participants(count)")
       .eq("host_id", teacherId)
       .in("status", ACTIVE_SESSION_STATUSES)
       .order("created_at", { ascending: false })
@@ -62,7 +90,7 @@ export async function fetchTeacherDashboardSummary(
     id: string;
     title: string | null;
     created_at: string;
-    questions?: Array<{ id: string }> | null;
+    questions?: Array<{ count?: number; id?: string }> | null;
     quiz_sessions?: Array<{ created_at: string | null; status: string }> | null;
   }>;
 
@@ -74,7 +102,7 @@ export async function fetchTeacherDashboardSummary(
     return {
       id: q.id,
       title: q.title || "Untitled Quiz",
-      questionCount: q.questions?.length || 0,
+      questionCount: readEmbeddedCount(q.questions),
       lastPlayedAt: latest?.created_at || null,
       createdAt: q.created_at,
     };
@@ -95,7 +123,7 @@ export async function fetchTeacherDashboardSummary(
         pin: string;
         status: string;
         quizzes?: { title?: string | null } | null;
-        session_participants?: Array<{ id: string }> | null;
+        session_participants?: Array<{ count?: number; id?: string }> | null;
       }
     | undefined;
 
@@ -105,7 +133,7 @@ export async function fetchTeacherDashboardSummary(
         pin: liveRow.pin,
         status: liveRow.status,
         quizTitle: liveRow.quizzes?.title || "Live Quiz",
-        playerCount: liveRow.session_participants?.length || 0,
+        playerCount: readEmbeddedCount(liveRow.session_participants),
       }
     : null;
 
@@ -262,7 +290,7 @@ export async function fetchStudentDashboardSummary(
       supabase
         .from("session_participants")
         .select(
-          "id, score, joined_at, quiz_sessions(status, quizzes(title, is_survey, questions(id))), quiz_answers(is_correct)",
+          "id, score, joined_at, quiz_sessions(status, quizzes(title, is_survey, questions(count))), quiz_answers(is_correct)",
         )
         .eq("user_id", studentId)
         .order("joined_at", { ascending: false })
@@ -311,7 +339,7 @@ export async function fetchStudentDashboardSummary(
         quizzes?: {
           title?: string | null;
           is_survey?: boolean | null;
-          questions?: Array<{ id: string }> | null;
+          questions?: Array<{ count?: number; id?: string }> | null;
         } | null;
       } | null;
       quiz_answers?: Array<{ is_correct: boolean | null }> | null;
@@ -321,7 +349,7 @@ export async function fetchStudentDashboardSummary(
     .map((p) => {
       const answers = p.quiz_answers || [];
       const correctCount = answers.filter((a) => a.is_correct).length;
-      const totalCount = p.quiz_sessions?.quizzes?.questions?.length || answers.length;
+      const totalCount = readEmbeddedCount(p.quiz_sessions?.quizzes?.questions) || answers.length;
       return {
         id: p.id,
         source: "session" as const,
@@ -401,13 +429,15 @@ export async function cancelActiveTeacherSessions(
 
   if (updateError) throw updateError;
 
-  for (const id of targetIds) {
-    try {
-      await supabase.rpc("cleanup_session_teams", { p_session_id: id });
-    } catch (cleanupError) {
-      console.warn("[Dashboard] Team cleanup skipped/failed:", cleanupError);
-    }
-  }
+  await Promise.all(
+    targetIds.map(async (id) => {
+      try {
+        await supabase.rpc("cleanup_session_teams", { p_session_id: id });
+      } catch (cleanupError) {
+        console.warn("[Dashboard] Team cleanup skipped/failed:", cleanupError);
+      }
+    }),
+  );
 }
 
 export async function startQuizSession(quizId: string, hostId: string): Promise<string> {

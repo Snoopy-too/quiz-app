@@ -74,6 +74,7 @@ export default function useManageStudents(appState) {
   const [highlightedIds, setHighlightedIds] = useState(new Set());
   const [quizCounts, setQuizCounts] = useState({});
   const knownStudentIdsRef = useRef(new Set());
+  const realtimeStatusRef = useRef(null);
 
   // Helper: highlight new students with a glow, then fade after 3s.
   // Uses setTimeout to ensure the row is in the DOM after React re-renders.
@@ -106,6 +107,9 @@ export default function useManageStudents(appState) {
     setFilterStatusState(nextStatus);
     setSelectedStudentIds(new Set());
     lastSelectedIdRef.current = null;
+    if (nextStatus === "unlinked" && appState.currentUser?.id) {
+      fetchStudents();
+    }
   };
 
   // Realtime subscription + lightweight fallback poll
@@ -113,11 +117,11 @@ export default function useManageStudents(appState) {
     const teacherId = appState.currentUser?.id;
     if (!teacherId) return;
 
-    let realtimeWorking = false;
+    realtimeStatusRef.current = null;
 
     // --- Realtime: instant updates when the users table has replication enabled ---
     const channel = supabase
-      .channel('manage-students-realtime')
+      .channel(`manage-students-realtime-${teacherId}`)
       .on(
         'postgres_changes',
         {
@@ -129,7 +133,6 @@ export default function useManageStudents(appState) {
         (payload) => {
           const newStudent = payload.new;
           if (newStudent.role !== 'student') return;
-          realtimeWorking = true;
 
           console.log('[ManageStudents] Realtime INSERT:', newStudent.name);
 
@@ -155,13 +158,12 @@ export default function useManageStudents(appState) {
           event: 'UPDATE',
           schema: 'public',
           table: 'users',
+          filter: `teacher_id=eq.${teacherId}`,
         },
         (payload) => {
           const updated = payload.new;
           if (updated.role !== 'student') return;
-          // Only care about students linked to this teacher
           if (updated.teacher_id !== teacherId) return;
-          realtimeWorking = true;
 
           setStudents(prev => {
             // If student already in list, update them
@@ -186,16 +188,17 @@ export default function useManageStudents(appState) {
         }
       )
       .subscribe((status) => {
+        realtimeStatusRef.current = status;
         if (status === 'SUBSCRIBED') {
           console.log('[ManageStudents] Realtime subscription active');
         }
       });
 
     // --- Fallback poll: lightweight count check every 10s ---
-    // Only does a full fetch if the student count changed.
-    // Skips entirely if realtime has already delivered an event.
-    const pollTimer = setInterval(async () => {
-      if (realtimeWorking) return; // realtime is delivering — no need to poll
+    // Only runs when Realtime is NOT SUBSCRIBED and tab is visible.
+    const runFallbackPoll = async () => {
+      if (realtimeStatusRef.current === 'SUBSCRIBED') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
 
       try {
         const schoolId = appState.currentUser?.school_id;
@@ -238,11 +241,26 @@ export default function useManageStudents(appState) {
       } catch {
         // Silent — poll failures are non-critical
       }
-    }, 10000);
+    };
+
+    const pollTimer = setInterval(runFallbackPoll, 10000);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && realtimeStatusRef.current !== 'SUBSCRIBED') {
+        runFallbackPoll();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      channel.unsubscribe();
+      realtimeStatusRef.current = null;
+      if (typeof supabase.removeChannel === 'function') {
+        supabase.removeChannel(channel);
+      } else {
+        channel?.unsubscribe?.();
+      }
       clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [appState.currentUser?.id]);
 

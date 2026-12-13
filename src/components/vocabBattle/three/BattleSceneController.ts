@@ -9,6 +9,7 @@ export interface TorpedoLabelProjection {
   visible: boolean;
   x: number;
   y: number;
+  remainingPct: number;
 }
 
 export class BattleSceneController {
@@ -16,6 +17,7 @@ export class BattleSceneController {
   private readonly myRole: PlayerRole;
   private readonly onProjectionUpdate?: (proj: TorpedoLabelProjection) => void;
   private readonly onContextLost?: () => void;
+  private readonly onContextRestored?: () => void;
 
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
@@ -36,6 +38,11 @@ export class BattleSceneController {
   private width = 1;
   private height = 1;
   private disposed = false;
+  private contextLost = false;
+  private lastProjVisible: boolean | null = null;
+  private lastProjX = Number.NaN;
+  private lastProjY = Number.NaN;
+  private lastProjPct = Number.NaN;
 
   private sinkingFocusTarget: "own" | "enemy" | null = null;
   private sinkingFocusBlend = 0;
@@ -57,11 +64,13 @@ export class BattleSceneController {
     myRole: PlayerRole;
     onProjectionUpdate?: (proj: TorpedoLabelProjection) => void;
     onContextLost?: () => void;
+    onContextRestored?: () => void;
   }) {
     this.container = options.container;
     this.myRole = options.myRole;
     this.onProjectionUpdate = options.onProjectionUpdate;
     this.onContextLost = options.onContextLost;
+    this.onContextRestored = options.onContextRestored;
 
     this.scene = new THREE.Scene();
 
@@ -74,7 +83,7 @@ export class BattleSceneController {
       powerPreference: "high-performance",
       alpha: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.getTargetPixelRatio());
     this.renderer.setSize(this.width, this.height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
@@ -86,6 +95,12 @@ export class BattleSceneController {
     this.renderer.domElement.style.width = "100%";
     this.renderer.domElement.style.height = "100%";
     this.renderer.domElement.addEventListener("webglcontextlost", this.handleContextLost, false);
+    this.renderer.domElement.addEventListener(
+      "webglcontextrestored",
+      this.handleContextRestored,
+      false,
+    );
+    document.addEventListener("visibilitychange", this.handleVisibilityChange, false);
 
     this.container.appendChild(this.renderer.domElement);
 
@@ -115,25 +130,66 @@ export class BattleSceneController {
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
 
+    this.startLoopIfVisible();
+  }
+
+  private getTargetPixelRatio(): number {
+    const isCoarsePointer =
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
+    const maxDpr = isCoarsePointer ? 1.5 : 2;
+    return Math.min(window.devicePixelRatio || 1, maxDpr);
+  }
+
+  private stopLoop() {
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private startLoopIfVisible() {
+    if (this.disposed || this.contextLost || document.hidden || this.rafId !== null) {
+      return;
+    }
     this.lastTimestamp = performance.now();
     this.rafId = window.requestAnimationFrame(this.animate);
   }
 
+  private handleVisibilityChange = () => {
+    if (document.hidden) {
+      this.stopLoop();
+    } else {
+      this.startLoopIfVisible();
+    }
+  };
+
   private handleContextLost = (e: Event) => {
     e.preventDefault();
+    this.contextLost = true;
+    this.stopLoop();
     this.onContextLost?.();
   };
 
-  private handleResize() {
+  private handleContextRestored = () => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.onContextRestored?.();
+    this.handleResize(true);
+    this.startLoopIfVisible();
+  };
+
+  private handleResize(force = false) {
     if (this.disposed) return;
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
-    if (w === this.width && h === this.height) return;
+    if (!force && w === this.width && h === this.height) return;
     this.width = w;
     this.height = h;
     this.camera.aspect = w / h;
     this.updateCameraFraming();
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.getTargetPixelRatio());
     this.renderer.setSize(w, h);
   }
 
@@ -187,6 +243,7 @@ export class BattleSceneController {
         this.enemyShip.resetShip();
         this.effectsRig.clearTorpedo();
         this.effectsRig.clearSinkingEffects();
+        this.lastProjVisible = null;
         this.cameraShakeTimer = 0;
         this.cameraRecoilTimer = 0;
         this.sinkingFocusTarget = null;
@@ -202,6 +259,7 @@ export class BattleSceneController {
         break;
       }
       case "launch": {
+        this.lastProjVisible = null;
         const attackerShip = this.getShipByRole(effect.fromRole);
         const targetShip =
           effect.fromRole === this.myRole ? this.enemyShip : this.ownShip;
@@ -378,28 +436,52 @@ export class BattleSceneController {
     if (this.onProjectionUpdate) {
       const hasTorpedo = this.effectsRig.getActiveTorpedoWorldPos(this.tmpVecA);
       if (!hasTorpedo) {
-        this.onProjectionUpdate({ visible: false, x: 0, y: 0 });
+        if (this.lastProjVisible !== false) {
+          this.lastProjVisible = false;
+          this.lastProjX = Number.NaN;
+          this.lastProjY = Number.NaN;
+          this.lastProjPct = Number.NaN;
+          this.onProjectionUpdate({ visible: false, x: 0, y: 0, remainingPct: 0 });
+        }
       } else {
         this.tmpVecA.project(this.camera);
         const visible = this.tmpVecA.z >= -1 && this.tmpVecA.z <= 1;
-        const x = (this.tmpVecA.x * 0.5 + 0.5) * this.width;
-        const y = (-this.tmpVecA.y * 0.5 + 0.5) * this.height;
-        this.onProjectionUpdate({ visible, x, y });
+        const rx = Math.round((this.tmpVecA.x * 0.5 + 0.5) * this.width);
+        const ry = Math.round((-this.tmpVecA.y * 0.5 + 0.5) * this.height);
+        const remainingPct =
+          Math.round(this.effectsRig.getActiveTorpedoRemainingPct() * 10) / 10;
+        if (
+          visible !== this.lastProjVisible ||
+          (visible &&
+            (rx !== this.lastProjX || ry !== this.lastProjY || remainingPct !== this.lastProjPct))
+        ) {
+          this.lastProjVisible = visible;
+          this.lastProjX = rx;
+          this.lastProjY = ry;
+          this.lastProjPct = remainingPct;
+          this.onProjectionUpdate({ visible, x: rx, y: ry, remainingPct });
+        }
       }
     }
 
-    this.rafId = window.requestAnimationFrame(this.animate);
+    if (!this.disposed && !this.contextLost && !document.hidden) {
+      this.rafId = window.requestAnimationFrame(this.animate);
+    } else {
+      this.rafId = null;
+    }
   };
 
   public dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.rafId !== null) {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
+    this.stopLoop();
     this.resizeObserver.disconnect();
+    document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     this.renderer.domElement.removeEventListener("webglcontextlost", this.handleContextLost);
+    this.renderer.domElement.removeEventListener(
+      "webglcontextrestored",
+      this.handleContextRestored,
+    );
     this.ownShip.dispose();
     this.enemyShip.dispose();
     this.effectsRig.dispose();

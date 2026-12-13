@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import {
@@ -35,6 +35,109 @@ export interface VocabBattleArenaProps {
   };
 }
 
+const FlightCountdownText = memo(function FlightCountdownText({
+  launchAtMs,
+  durationMs,
+  className,
+}: {
+  launchAtMs: number;
+  durationMs: number;
+  className?: string;
+}) {
+  const [remainingMs, setRemainingMs] = useState(() =>
+    Math.max(0, durationMs - (performance.now() - launchAtMs)),
+  );
+
+  useEffect(() => {
+    const tick = () => {
+      setRemainingMs(Math.max(0, durationMs - (performance.now() - launchAtMs)));
+    };
+    tick();
+    const intervalId = window.setInterval(tick, 100);
+    return () => window.clearInterval(intervalId);
+  }, [launchAtMs, durationMs]);
+
+  return <span className={className}>{(remainingMs / 1000).toFixed(1)}s</span>;
+});
+
+const FlightProgressBar = memo(function FlightProgressBar({
+  launchAtMs,
+  durationMs,
+  barClassName,
+}: {
+  launchAtMs: number;
+  durationMs: number;
+  barClassName: string;
+}) {
+  const barRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const update = () => {
+      const el = barRef.current;
+      if (!el) return;
+      const remaining = Math.max(0, durationMs - (performance.now() - launchAtMs));
+      const pct =
+        durationMs > 0 ? Math.max(0, Math.min(100, (remaining / durationMs) * 100)) : 0;
+      el.style.width = `${pct}%`;
+    };
+    update();
+    const intervalId = window.setInterval(update, 100);
+    return () => window.clearInterval(intervalId);
+  }, [launchAtMs, durationMs]);
+
+  return <div ref={barRef} className={barClassName} style={{ width: "100%" }} />;
+});
+
+const DudCooldownTimer = memo(function DudCooldownTimer({
+  endsAtMs,
+}: {
+  endsAtMs: number;
+}) {
+  const { t } = useTranslation();
+  const [remainingMs, setRemainingMs] = useState(() =>
+    Math.max(0, endsAtMs - performance.now()),
+  );
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setRemainingMs(Math.max(0, endsAtMs - performance.now()));
+    }, 100);
+    return () => window.clearInterval(intervalId);
+  }, [endsAtMs]);
+
+  return (
+    <span className="text-warning-500">
+      {t("vocabBattle.arena.dudCooldown", {
+        sec: (remainingMs / 1000).toFixed(1),
+        defaultValue: "Dud! Interceptor reloading ({{sec}}s)...",
+      })}
+    </span>
+  );
+});
+
+const DudCooldownStatus = memo(function DudCooldownStatus({
+  isDudLocked,
+  dudCooldownEndsAtMs,
+}: {
+  isDudLocked: boolean;
+  dudCooldownEndsAtMs: number | null;
+}) {
+  const { t } = useTranslation();
+
+  if (isDudLocked && dudCooldownEndsAtMs) {
+    return <DudCooldownTimer key={dudCooldownEndsAtMs} endsAtMs={dudCooldownEndsAtMs} />;
+  }
+
+  return (
+    <span className="text-ink-muted">
+      {t(
+        "vocabBattle.arena.tapBeforeImpact",
+        "Tap the correct translation before impact!",
+      )}
+    </span>
+  );
+});
+
 export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   const { matchId } = useParams();
   const navigate = useNavigate();
@@ -55,8 +158,9 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
     loading,
     error,
     isOpponentOnline,
-    flightRemainingMs,
-    dudCooldownRemainingMs,
+    flightTiming,
+    dudCooldownEndsAtMs,
+    isDudLocked,
     creatingRematch,
     restartOffer,
     partnerLeftName,
@@ -279,7 +383,6 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   const isTorpedoInFlight = battleState.phase === "torpedo_in_flight" && Boolean(battleState.activeShot);
   const isDefendingNow = isTorpedoInFlight && !isMyTurnToAttack;
   const isWatchingMyShot = isTorpedoInFlight && isMyTurnToAttack;
-  const isDudLocked = dudCooldownRemainingMs > 0;
   const isFinished = battleState.phase === "finished";
   const isSinkingSequence = isFinished && isSinkingCinematic;
   const showResultsModal = isFinished && !isSinkingCinematic;
@@ -348,10 +451,8 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
   };
 
   const activeShot = battleState.activeShot;
-  const flightPct =
-    activeShot && activeShot.travelDurationMs > 0
-      ? Math.max(0, Math.min(100, (flightRemainingMs / activeShot.travelDurationMs) * 100))
-      : 0;
+  const activeLaunchAtMs = flightTiming?.launchAtMs ?? 0;
+  const activeDurationMs = flightTiming?.durationMs ?? activeShot?.travelDurationMs ?? 0;
 
   return (
     <div
@@ -367,8 +468,6 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
           maxHp={maxHp}
           activeTorpedoJa={activeShot?.ja ?? null}
           isIncomingToMe={isDefendingNow}
-          flightRemainingMs={flightRemainingMs}
-          flightDurationMs={activeShot?.travelDurationMs ?? 0}
           settledSunkRole={settledSunkRole}
           registerSceneListener={registerSceneListener}
         />
@@ -645,36 +744,28 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
                   </p>
                 </div>
                 <div className="shrink-0 rounded-lg border border-danger-600/30 bg-danger-600/10 px-2.5 py-1 text-right">
-                  <span className="font-mono text-lg font-bold text-danger-600">
-                    {(flightRemainingMs / 1000).toFixed(1)}s
-                  </span>
+                  <FlightCountdownText
+                    launchAtMs={activeLaunchAtMs}
+                    durationMs={activeDurationMs}
+                    className="font-mono text-lg font-bold text-danger-600"
+                  />
                 </div>
               </div>
 
               <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-muted">
-                <div
-                  className="h-full bg-danger-600 transition-none"
-                  style={{ width: `${flightPct}%` }}
+                <FlightProgressBar
+                  launchAtMs={activeLaunchAtMs}
+                  durationMs={activeDurationMs}
+                  barClassName="h-full bg-danger-600 transition-none"
                 />
               </div>
 
               {/* Reserved status slot so cooldown never causes layout shift */}
               <div className="mt-1.5 h-5 text-xs font-semibold">
-                {isDudLocked ? (
-                  <span className="text-warning-500">
-                    {t("vocabBattle.arena.dudCooldown", {
-                      sec: (dudCooldownRemainingMs / 1000).toFixed(1),
-                      defaultValue: "Dud! Interceptor reloading ({{sec}}s)...",
-                    })}
-                  </span>
-                ) : (
-                  <span className="text-ink-muted">
-                    {t(
-                      "vocabBattle.arena.tapBeforeImpact",
-                      "Tap the correct translation before impact!",
-                    )}
-                  </span>
-                )}
+                <DudCooldownStatus
+                  isDudLocked={isDudLocked}
+                  dudCooldownEndsAtMs={dudCooldownEndsAtMs}
+                />
               </div>
             </div>
 
@@ -718,13 +809,17 @@ export default function VocabBattleArena({ appState }: VocabBattleArenaProps) {
               </Badge>
               <p className="text-2xl font-black text-ink">{activeShot.ja}</p>
               <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface-muted">
-                <div
-                  className="h-full bg-brand-600 transition-none"
-                  style={{ width: `${flightPct}%` }}
+                <FlightProgressBar
+                  launchAtMs={activeLaunchAtMs}
+                  durationMs={activeDurationMs}
+                  barClassName="h-full bg-brand-600 transition-none"
                 />
               </div>
               <p className="font-mono text-sm font-semibold text-brand-800">
-                {(flightRemainingMs / 1000).toFixed(1)}s
+                <FlightCountdownText
+                  launchAtMs={activeLaunchAtMs}
+                  durationMs={activeDurationMs}
+                />
               </p>
               <p className="text-xs text-ink-muted">
                 {t("vocabBattle.arena.waitingForOpponent", {

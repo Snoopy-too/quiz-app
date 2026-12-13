@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { VOCAB_BATTLE_PALETTE } from "../../../theme/vocabBattlePalette";
 import {
   ENEMY_SHIP_X,
@@ -288,14 +289,51 @@ function buildSkyEnvironmentMap(
   return envRT;
 }
 
-function createCloudCluster(seed: number): THREE.Group {
-  const cloud = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.cloudWhite,
-    roughness: 0.96,
-    metalness: 0.0,
-    flatShading: true,
-  });
+function prepareGeometryForMerge(
+  sourceGeom: THREE.BufferGeometry,
+  matrix?: THREE.Matrix4,
+  colorHex?: number,
+): THREE.BufferGeometry {
+  const geom = sourceGeom.index ? sourceGeom.toNonIndexed() : sourceGeom.clone();
+  if (geom !== sourceGeom) {
+    sourceGeom.dispose();
+  }
+  if (geom.getAttribute("uv")) {
+    geom.deleteAttribute("uv");
+  }
+  if (!geom.getAttribute("normal")) {
+    geom.computeVertexNormals();
+  }
+  if (matrix) {
+    geom.applyMatrix4(matrix);
+  }
+  if (colorHex !== undefined) {
+    const pos = geom.getAttribute("position");
+    const count = pos.count;
+    const colors = new Float32Array(count * 3);
+    const c = new THREE.Color(colorHex);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+    geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  }
+  return geom;
+}
+
+function mergePreparedGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) {
+    p.dispose();
+  }
+  if (!merged) {
+    return new THREE.BufferGeometry();
+  }
+  return merged;
+}
+
+function createCloudClusterGeometry(seed: number): THREE.BufferGeometry {
   const puffs = [
     { x: 0, y: 0.15, z: 0, sx: 1.5, sy: 0.75, sz: 1.05, r: 2.4 },
     { x: -2.2, y: -0.25, z: 0.35, sx: 1.3, sy: 0.65, sz: 0.95, r: 1.8 },
@@ -303,28 +341,51 @@ function createCloudCluster(seed: number): THREE.Group {
     { x: 0.8, y: 0.65, z: 0.45, sx: 1.15, sy: 0.75, sz: 0.9, r: 1.55 },
     { x: -1.0, y: 0.5, z: -0.35, sx: 1.1, sy: 0.7, sz: 0.9, r: 1.45 },
   ];
+  const parts: THREE.BufferGeometry[] = [];
+  const mat4 = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const scale = new THREE.Vector3();
+
   for (let i = 0; i < puffs.length; i++) {
     const p = puffs[i];
-    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(p.r, 1), mat);
-    puff.position.set(p.x, p.y, p.z);
-    puff.scale.set(p.sx, p.sy, p.sz);
-    puff.rotation.y = (seed + i) * 0.7;
-    cloud.add(puff);
+    pos.set(p.x, p.y, p.z);
+    euler.set(0, (seed + i) * 0.7, 0);
+    quat.setFromEuler(euler);
+    scale.set(p.sx, p.sy, p.sz);
+    mat4.compose(pos, quat, scale);
+    parts.push(prepareGeometryForMerge(new THREE.IcosahedronGeometry(p.r, 1), mat4));
   }
-  return cloud;
+  return mergePreparedGeometries(parts);
 }
 
-function createPineTree(
+function appendPineTreeGeometries(
+  parts: THREE.BufferGeometry[],
+  treeMatrix: THREE.Matrix4,
   seed: number,
-  trunkMat: THREE.Material,
-  foliageMats: THREE.Material[],
-): THREE.Group {
-  const tree = new THREE.Group();
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.18, 1.05, 6), trunkMat);
-  trunk.position.y = 0.52;
-  tree.add(trunk);
+  foliageColors: readonly number[],
+) {
+  const localMat = new THREE.Matrix4();
+  const worldMat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const scale = new THREE.Vector3();
 
-  // Multi-cluster foliage crown (7 clustered sub-meshes in varied green tones)
+  pos.set(0, 0.52, 0);
+  quat.identity();
+  scale.set(1, 1, 1);
+  localMat.compose(pos, quat, scale);
+  worldMat.multiplyMatrices(treeMatrix, localMat);
+  parts.push(
+    prepareGeometryForMerge(
+      new THREE.CylinderGeometry(0.1, 0.18, 1.05, 6),
+      worldMat,
+      VOCAB_BATTLE_PALETTE.islandTrunk,
+    ),
+  );
+
   const clusters = [
     { x: 0, y: 1.15, z: 0, r: 0.62 },
     { x: -0.28, y: 1.05, z: 0.22, r: 0.48 },
@@ -337,149 +398,139 @@ function createPineTree(
 
   for (let i = 0; i < clusters.length; i++) {
     const c = clusters[i];
-    const mat = foliageMats[(seed + i) % foliageMats.length];
-    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(c.r, 0), mat);
-    puff.position.set(c.x, c.y, c.z);
-    puff.rotation.set((seed + i) * 0.4, (seed + i) * 0.9, 0);
-    puff.scale.set(1.0, 0.88, 1.0);
-    tree.add(puff);
+    const colorHex = foliageColors[(seed + i) % foliageColors.length];
+    pos.set(c.x, c.y, c.z);
+    euler.set((seed + i) * 0.4, (seed + i) * 0.9, 0);
+    quat.setFromEuler(euler);
+    scale.set(1.0, 0.88, 1.0);
+    localMat.compose(pos, quat, scale);
+    worldMat.multiplyMatrices(treeMatrix, localMat);
+    parts.push(prepareGeometryForMerge(new THREE.IcosahedronGeometry(c.r, 0), worldMat, colorHex));
+  }
+}
+
+function appendLighthouseGeometries(
+  parts: THREE.BufferGeometry[],
+  lhMatrix: THREE.Matrix4,
+): THREE.BufferGeometry {
+  const localMat = new THREE.Matrix4();
+  const worldMat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3(1, 1, 1);
+
+  const tiers: Array<{ geom: THREE.BufferGeometry; y: number; color: number }> = [
+    {
+      geom: new THREE.CylinderGeometry(0.68, 0.82, 0.55, 8),
+      y: 0.27,
+      color: VOCAB_BATTLE_PALETTE.metalDark,
+    },
+    {
+      geom: new THREE.CylinderGeometry(0.5, 0.62, 1.1, 8),
+      y: 1.1,
+      color: VOCAB_BATTLE_PALETTE.lighthouseWhite,
+    },
+    {
+      geom: new THREE.CylinderGeometry(0.45, 0.5, 0.65, 8),
+      y: 1.97,
+      color: VOCAB_BATTLE_PALETTE.lighthouseRed,
+    },
+    {
+      geom: new THREE.CylinderGeometry(0.39, 0.45, 0.8, 8),
+      y: 2.7,
+      color: VOCAB_BATTLE_PALETTE.lighthouseWhite,
+    },
+    {
+      geom: new THREE.CylinderGeometry(0.56, 0.46, 0.2, 8),
+      y: 3.2,
+      color: VOCAB_BATTLE_PALETTE.metalDark,
+    },
+    {
+      geom: new THREE.ConeGeometry(0.42, 0.52, 8),
+      y: 4.04,
+      color: VOCAB_BATTLE_PALETTE.lighthouseRed,
+    },
+  ];
+
+  for (const tier of tiers) {
+    pos.set(0, tier.y, 0);
+    localMat.compose(pos, quat, scale);
+    worldMat.multiplyMatrices(lhMatrix, localMat);
+    parts.push(prepareGeometryForMerge(tier.geom, worldMat, tier.color));
   }
 
-  return tree;
+  pos.set(0, 3.54, 0);
+  localMat.compose(pos, quat, scale);
+  worldMat.multiplyMatrices(lhMatrix, localMat);
+  const lanternGeom = new THREE.CylinderGeometry(0.32, 0.32, 0.48, 8);
+  lanternGeom.applyMatrix4(worldMat);
+  return lanternGeom;
 }
 
-function createLighthouse(): THREE.Group {
-  const lh = new THREE.Group();
-  const whiteMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.lighthouseWhite,
-    roughness: 0.65,
-    flatShading: true,
-  });
-  const redMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.lighthouseRed,
-    roughness: 0.6,
-    flatShading: true,
-  });
-  const darkMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.metalDark,
-    roughness: 0.5,
-    metalness: 0.35,
-    flatShading: true,
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.lighthouseGlow,
-    emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.lighthouseGlow),
-    emissiveIntensity: 1.15,
-    roughness: 0.2,
-  });
-
-  const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.82, 0.55, 8), darkMat);
-  plinth.position.y = 0.27;
-  lh.add(plinth);
-
-  const tier1 = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.62, 1.1, 8), whiteMat);
-  tier1.position.y = 1.1;
-  lh.add(tier1);
-
-  const band1 = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.5, 0.65, 8), redMat);
-  band1.position.y = 1.97;
-  lh.add(band1);
-
-  const tier2 = new THREE.Mesh(new THREE.CylinderGeometry(0.39, 0.45, 0.8, 8), whiteMat);
-  tier2.position.y = 2.7;
-  lh.add(tier2);
-
-  const gallery = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.46, 0.2, 8), darkMat);
-  gallery.position.y = 3.2;
-  lh.add(gallery);
-
-  const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.48, 8), glowMat);
-  lantern.position.y = 3.54;
-  lh.add(lantern);
-
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.52, 8), redMat);
-  roof.position.y = 4.04;
-  lh.add(roof);
-
-  return lh;
-}
-
-function createDistantIsland(options: {
-  scale: number;
-  seed: number;
-  hasLighthouse?: boolean;
-}): { group: THREE.Group; foamRing: THREE.Mesh } {
-  const { scale, seed, hasLighthouse = false } = options;
-  const island = new THREE.Group();
-
-  const sandMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.islandSand,
-    roughness: 0.92,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  const grassMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.islandGrass,
-    roughness: 0.85,
-    flatShading: true,
-  });
-  const greenMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.islandGreen,
-    roughness: 0.88,
-    flatShading: true,
-  });
-  const pineDarkMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.islandPineDark,
-    roughness: 0.9,
-    flatShading: true,
-  });
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.islandTrunk,
-    roughness: 0.92,
-    flatShading: true,
-  });
-  const rockMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.islandRock,
-    roughness: 0.9,
-    metalness: 0.05,
-    flatShading: true,
-  });
-  const shoreFoamMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.oceanFoam,
-    roughness: 0.85,
-    transparent: true,
-    opacity: 0.58,
-    flatShading: true,
-  });
-
-  // Shoreline foam collar
-  const foamRing = new THREE.Mesh(new THREE.TorusGeometry(5.55, 0.24, 5, 18), shoreFoamMat);
-  foamRing.rotation.x = Math.PI / 2;
-  foamRing.position.y = 0.08;
-  island.add(foamRing);
+function appendIslandGeometries(
+  parts: THREE.BufferGeometry[],
+  spec: { x: number; z: number; s: number; seed: number; hasLighthouse: boolean },
+): { lanternGeom: THREE.BufferGeometry | null } {
+  const islandMat4 = new THREE.Matrix4().compose(
+    new THREE.Vector3(spec.x, -0.2, spec.z),
+    new THREE.Quaternion(),
+    new THREE.Vector3(spec.s, spec.s, spec.s),
+  );
+  const localMat = new THREE.Matrix4();
+  const worldMat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const scale = new THREE.Vector3();
 
   // Sandy beach base
-  const beach = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 5.4, 1.15, 11), sandMat);
-  beach.position.y = 0.22;
-  island.add(beach);
+  localMat.compose(pos.set(0, 0.22, 0), quat.identity(), scale.set(1, 1, 1));
+  worldMat.multiplyMatrices(islandMat4, localMat);
+  parts.push(
+    prepareGeometryForMerge(
+      new THREE.CylinderGeometry(4.0, 5.4, 1.15, 11),
+      worldMat,
+      VOCAB_BATTLE_PALETTE.islandSand,
+    ),
+  );
 
   // Layered grassy mound + rocky bluff
-  const mound = new THREE.Mesh(new THREE.DodecahedronGeometry(2.7, 1), grassMat);
-  mound.scale.set(1.25, 0.62, 1.05);
-  mound.position.set(0.3, 1.05, -0.15);
-  island.add(mound);
+  localMat.compose(pos.set(0.3, 1.05, -0.15), quat.identity(), scale.set(1.25, 0.62, 1.05));
+  worldMat.multiplyMatrices(islandMat4, localMat);
+  parts.push(
+    prepareGeometryForMerge(
+      new THREE.DodecahedronGeometry(2.7, 1),
+      worldMat,
+      VOCAB_BATTLE_PALETTE.islandGrass,
+    ),
+  );
 
-  const cragA = new THREE.Mesh(new THREE.DodecahedronGeometry(1.55, 0), rockMat);
-  cragA.scale.set(1.1, 1.35, 0.95);
-  cragA.position.set(-1.7, 1.45, 0.6);
-  cragA.rotation.y = seed * 0.8;
-  island.add(cragA);
+  euler.set(0, spec.seed * 0.8, 0);
+  localMat.compose(pos.set(-1.7, 1.45, 0.6), quat.setFromEuler(euler), scale.set(1.1, 1.35, 0.95));
+  worldMat.multiplyMatrices(islandMat4, localMat);
+  parts.push(
+    prepareGeometryForMerge(
+      new THREE.DodecahedronGeometry(1.55, 0),
+      worldMat,
+      VOCAB_BATTLE_PALETTE.islandRock,
+    ),
+  );
 
-  const cragB = new THREE.Mesh(new THREE.DodecahedronGeometry(1.1, 0), rockMat);
-  cragB.position.set(-2.5, 0.95, -0.5);
-  island.add(cragB);
+  localMat.compose(pos.set(-2.5, 0.95, -0.5), quat.identity(), scale.set(1, 1, 1));
+  worldMat.multiplyMatrices(islandMat4, localMat);
+  parts.push(
+    prepareGeometryForMerge(
+      new THREE.DodecahedronGeometry(1.1, 0),
+      worldMat,
+      VOCAB_BATTLE_PALETTE.islandRock,
+    ),
+  );
 
-  const foliageMats = [greenMat, pineDarkMat, grassMat];
+  const foliageColors = [
+    VOCAB_BATTLE_PALETTE.islandGreen,
+    VOCAB_BATTLE_PALETTE.islandPineDark,
+    VOCAB_BATTLE_PALETTE.islandGrass,
+  ];
   const treeSpots = [
     { x: 1.4, y: 1.45, z: -0.7, s: 1.0 },
     { x: 2.1, y: 1.1, z: 0.8, s: 0.82 },
@@ -487,27 +538,29 @@ function createDistantIsland(options: {
     { x: -0.35, y: 1.55, z: 1.35, s: 0.78 },
   ];
   treeSpots.forEach((spot, idx) => {
-    const tree = createPineTree(seed + idx * 3, trunkMat, foliageMats);
-    tree.position.set(spot.x, spot.y, spot.z);
-    tree.scale.setScalar(spot.s);
-    island.add(tree);
+    localMat.compose(
+      pos.set(spot.x, spot.y, spot.z),
+      quat.identity(),
+      scale.set(spot.s, spot.s, spot.s),
+    );
+    worldMat.multiplyMatrices(islandMat4, localMat);
+    appendPineTreeGeometries(parts, worldMat, spec.seed + idx * 3, foliageColors);
   });
 
-  if (hasLighthouse) {
-    const lighthouse = createLighthouse();
-    lighthouse.position.set(-1.55, 2.25, 0.55);
-    lighthouse.scale.setScalar(0.95);
-    island.add(lighthouse);
+  let lanternGeom: THREE.BufferGeometry | null = null;
+  if (spec.hasLighthouse) {
+    localMat.compose(pos.set(-1.55, 2.25, 0.55), quat.identity(), scale.set(0.95, 0.95, 0.95));
+    worldMat.multiplyMatrices(islandMat4, localMat);
+    lanternGeom = appendLighthouseGeometries(parts, worldMat);
   }
 
-  island.scale.setScalar(scale);
-  return { group: island, foamRing };
+  return { lanternGeom };
 }
 
 interface SeabirdRig {
   root: THREE.Group;
-  leftWing: THREE.Group;
-  rightWing: THREE.Group;
+  leftWing: THREE.Mesh;
+  rightWing: THREE.Mesh;
   centerX: number;
   centerZ: number;
   radiusX: number;
@@ -517,35 +570,56 @@ interface SeabirdRig {
   phase: number;
 }
 
+function buildSeabirdSharedGeometries() {
+  const bodyRaw = new THREE.ConeGeometry(0.11, 0.55, 5);
+  const bodyRot = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+  const bodyGeom = prepareGeometryForMerge(
+    bodyRaw,
+    bodyRot,
+    VOCAB_BATTLE_PALETTE.seabirdWhite,
+  );
+
+  const buildWingGeom = (side: -1 | 1) => {
+    const innerMat = new THREE.Matrix4().makeTranslation(side * 0.22, 0, 0);
+    const tipMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(side * 0.54, 0.02, -0.04),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, side * -0.28, 0)),
+      new THREE.Vector3(1, 1, 1),
+    );
+    const inner = prepareGeometryForMerge(
+      new THREE.BoxGeometry(0.42, 0.03, 0.16),
+      innerMat,
+      VOCAB_BATTLE_PALETTE.seabirdWhite,
+    );
+    const tip = prepareGeometryForMerge(
+      new THREE.BoxGeometry(0.28, 0.025, 0.11),
+      tipMat,
+      VOCAB_BATTLE_PALETTE.seabirdTip,
+    );
+    return mergePreparedGeometries([inner, tip]);
+  };
+
+  return {
+    bodyGeom,
+    leftWingGeom: buildWingGeom(-1),
+    rightWingGeom: buildWingGeom(1),
+  };
+}
+
 function createSeabird(
-  bodyMat: THREE.Material,
-  tipMat: THREE.Material,
+  birdMat: THREE.Material,
+  sharedGeoms: {
+    bodyGeom: THREE.BufferGeometry;
+    leftWingGeom: THREE.BufferGeometry;
+    rightWingGeom: THREE.BufferGeometry;
+  },
   cfg: Omit<SeabirdRig, "root" | "leftWing" | "rightWing">,
 ): SeabirdRig {
   const root = new THREE.Group();
-
-  const body = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.55, 5), bodyMat);
-  body.rotation.x = Math.PI / 2;
-  root.add(body);
-
-  const buildWing = (side: -1 | 1) => {
-    const pivot = new THREE.Group();
-    const inner = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.03, 0.16), bodyMat);
-    inner.position.set(side * 0.22, 0, 0);
-    pivot.add(inner);
-
-    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.025, 0.11), tipMat);
-    tip.position.set(side * 0.54, 0.02, -0.04);
-    tip.rotation.y = side * -0.28;
-    pivot.add(tip);
-    return pivot;
-  };
-
-  const leftWing = buildWing(-1);
-  const rightWing = buildWing(1);
-  root.add(leftWing);
-  root.add(rightWing);
-
+  const body = new THREE.Mesh(sharedGeoms.bodyGeom, birdMat);
+  const leftWing = new THREE.Mesh(sharedGeoms.leftWingGeom, birdMat);
+  const rightWing = new THREE.Mesh(sharedGeoms.rightWingGeom, birdMat);
+  root.add(body, leftWing, rightWing);
   return { root, leftWing, rightWing, ...cfg };
 }
 
@@ -576,8 +650,10 @@ export function createOceanAndSky(
   const sun = new THREE.DirectionalLight(VOCAB_BATTLE_PALETTE.sunLight, 1.95);
   sun.position.set(...SUN_LIGHT_POS);
   sun.castShadow = true;
-  const dpr = window.devicePixelRatio || 1;
-  const shadowSize = dpr >= 1.5 ? 2048 : 1024;
+  const isCoarsePointer =
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
+  const shadowSize = isCoarsePointer ? 512 : 1024;
   sun.shadow.mapSize.set(shadowSize, shadowSize);
   sun.shadow.camera.near = 10;
   sun.shadow.camera.far = 92;
@@ -631,27 +707,60 @@ export function createOceanAndSky(
   waterMesh.frustumCulled = false;
   group.add(waterMesh);
 
-  // Horizon islands positioned cleanly within both split & landscape camera frustums
+  // Horizon islands merged by material into 1 static vertex-colored mesh (+1 glow lantern, +4 animated foam rings)
   const islandSpecs = [
     { x: -7, z: -64, s: 1.25, seed: 1, hasLighthouse: true },
     { x: 24, z: -72, s: 1.35, seed: 4, hasLighthouse: false },
     { x: 6, z: -96, s: 1.75, seed: 7, hasLighthouse: false },
     { x: -28, z: -48, s: 1.15, seed: 11, hasLighthouse: false },
   ];
+  const islandMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.9,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const shoreFoamMat = new THREE.MeshStandardMaterial({
+    color: VOCAB_BATTLE_PALETTE.oceanFoam,
+    roughness: 0.85,
+    transparent: true,
+    opacity: 0.58,
+    flatShading: true,
+  });
+  const shoreFoamGeom = new THREE.TorusGeometry(5.55, 0.24, 5, 18);
+  const islandParts: THREE.BufferGeometry[] = [];
   const islandFoamRings: THREE.Mesh[] = [];
+
   for (const spec of islandSpecs) {
-    const { group: island, foamRing } = createDistantIsland({
-      scale: spec.s,
-      seed: spec.seed,
-      hasLighthouse: spec.hasLighthouse,
-    });
-    island.position.set(spec.x, -0.2, spec.z);
-    group.add(island);
+    const { lanternGeom } = appendIslandGeometries(islandParts, spec);
+    if (lanternGeom) {
+      const glowMat = new THREE.MeshStandardMaterial({
+        color: VOCAB_BATTLE_PALETTE.lighthouseGlow,
+        emissive: new THREE.Color(VOCAB_BATTLE_PALETTE.lighthouseGlow),
+        emissiveIntensity: 1.15,
+        roughness: 0.2,
+      });
+      group.add(new THREE.Mesh(lanternGeom, glowMat));
+    }
+
+    const foamRing = new THREE.Mesh(shoreFoamGeom, shoreFoamMat);
+    foamRing.rotation.x = Math.PI / 2;
+    foamRing.position.set(spec.x, -0.2 + 0.08 * spec.s, spec.z);
+    foamRing.scale.set(spec.s, spec.s, spec.s);
+    group.add(foamRing);
     islandFoamRings.push(foamRing);
   }
+  const mergedIslandsMesh = new THREE.Mesh(mergePreparedGeometries(islandParts), islandMat);
+  group.add(mergedIslandsMesh);
 
-  // Visible drifting clouds across upper sky band
-  const clouds: Array<{ mesh: THREE.Group; speed: number; baseZ: number }> = [];
+  // Visible drifting clouds across upper sky band (1 merged mesh per cloud, shared material)
+  const sharedCloudMat = new THREE.MeshStandardMaterial({
+    color: VOCAB_BATTLE_PALETTE.cloudWhite,
+    roughness: 0.96,
+    metalness: 0.0,
+    flatShading: true,
+  });
+  const clouds: Array<{ mesh: THREE.Mesh; speed: number; baseZ: number }> = [];
   const cloudPlacements = [
     { x: -24, y: 13.5, z: -72, speed: 0.65, scale: 1.05 },
     { x: 4, y: 16.5, z: -86, speed: 0.45, scale: 1.25 },
@@ -662,24 +771,20 @@ export function createOceanAndSky(
     { x: 18, y: 17.5, z: -102, speed: 0.4, scale: 1.4 },
   ];
   cloudPlacements.forEach((cfg, idx) => {
-    const c = createCloudCluster(idx);
-    c.position.set(cfg.x, cfg.y, cfg.z);
-    c.scale.setScalar(cfg.scale);
-    group.add(c);
-    clouds.push({ mesh: c, speed: cfg.speed, baseZ: cfg.z });
+    const cloudMesh = new THREE.Mesh(createCloudClusterGeometry(idx), sharedCloudMat);
+    cloudMesh.position.set(cfg.x, cfg.y, cfg.z);
+    cloudMesh.scale.setScalar(cfg.scale);
+    group.add(cloudMesh);
+    clouds.push({ mesh: cloudMesh, speed: cfg.speed, baseZ: cfg.z });
   });
 
-  // Circling seabirds over the strait
-  const birdBodyMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.seabirdWhite,
-    roughness: 0.7,
+  // Circling seabirds over the strait (shared geometries + single vertex-colored material)
+  const birdMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.72,
     flatShading: true,
   });
-  const birdTipMat = new THREE.MeshStandardMaterial({
-    color: VOCAB_BATTLE_PALETTE.seabirdTip,
-    roughness: 0.8,
-    flatShading: true,
-  });
+  const birdGeoms = buildSeabirdSharedGeometries();
   const seabirdConfigs = [
     { centerX: -4, centerZ: -26, radiusX: 8, radiusZ: 5, altitude: 8.2, angularSpeed: 0.34, phase: 0.2 },
     { centerX: -2, centerZ: -28, radiusX: 6.5, radiusZ: 4.5, altitude: 9.1, angularSpeed: 0.38, phase: 1.4 },
@@ -688,7 +793,7 @@ export function createOceanAndSky(
     { centerX: 1, centerZ: -20, radiusX: 7, radiusZ: 4, altitude: 7.8, angularSpeed: 0.36, phase: 5.1 },
   ];
   const seabirds = seabirdConfigs.map((cfg) => {
-    const bird = createSeabird(birdBodyMat, birdTipMat, cfg);
+    const bird = createSeabird(birdMat, birdGeoms, cfg);
     group.add(bird.root);
     return bird;
   });
@@ -699,8 +804,9 @@ export function createOceanAndSky(
     waterUniforms.uTime.value = timeSec;
 
     for (let i = 0; i < islandFoamRings.length; i++) {
-      const pulse = 1 + Math.sin(timeSec * 1.8 + i * 1.3) * 0.035;
-      islandFoamRings[i].scale.set(pulse, pulse, 1);
+      const s = islandSpecs[i].s;
+      const pulse = s * (1 + Math.sin(timeSec * 1.8 + i * 1.3) * 0.035);
+      islandFoamRings[i].scale.set(pulse, pulse, s);
     }
 
     for (const cloud of clouds) {
@@ -734,16 +840,20 @@ export function createOceanAndSky(
   update(0, 0);
 
   const dispose = () => {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
     group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
+        geometries.add(obj.geometry);
         if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
+          obj.material.forEach((m) => materials.add(m));
         } else {
-          obj.material.dispose();
+          materials.add(obj.material);
         }
       }
     });
+    for (const g of geometries) g.dispose();
+    for (const m of materials) m.dispose();
     envRT.dispose();
     if (scene.environment === envRT.texture) {
       scene.environment = null;

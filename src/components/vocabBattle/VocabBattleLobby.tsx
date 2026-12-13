@@ -36,6 +36,7 @@ import {
   type ActiveTeacherBattlePreview,
 } from "../../infrastructure/vocabBattleRepository";
 import { subscribeTeacherBattleSettings } from "../../infrastructure/vocabBattleRealtime";
+import { supabase } from "../../supabaseClient";
 import { BattlePinSchema } from "../../schemas/vocabBattle";
 import type { VocabBattleMatchRecord } from "../../domain/vocabBattle/types";
 
@@ -78,6 +79,7 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
   const teacherId = student?.teacher_id;
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const lastRefreshAtRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -88,6 +90,7 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
 
   const refreshLobby = useCallback(async () => {
     if (!studentId) return;
+    lastRefreshAtRef.current = Date.now();
     const seq = ++requestSeqRef.current;
     try {
       const [teacherPreview, ongoing] = await Promise.all([
@@ -95,6 +98,7 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
         fetchStudentActiveBattleMatch(studentId),
       ]);
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      lastRefreshAtRef.current = Date.now();
       setPreview(teacherPreview);
       setActiveMatch(ongoing);
     } catch (err) {
@@ -123,6 +127,7 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
           fetchStudentActiveBattleMatch(studentId),
         ]);
         if (cancelled || seq !== requestSeqRef.current) return;
+        lastRefreshAtRef.current = Date.now();
         setPreview(teacherPreview);
         setActiveMatch(ongoing);
       } catch (err) {
@@ -151,26 +156,35 @@ export default function VocabBattleLobby({ appState }: VocabBattleLobbyProps) {
       },
     });
 
-    const handleFocusOrVisible = () => {
-      if (document.visibilityState === "visible") {
-        void refreshLobby();
-      }
+    const handleVisibilityOrFocus = () => {
+      if (document.hidden || document.visibilityState !== "visible") return;
+      // Avoid double-fetching when focus and visibilitychange fire back-to-back
+      if (Date.now() - lastRefreshAtRef.current < 400) return;
+      void refreshLobby();
     };
 
-    window.addEventListener("focus", handleFocusOrVisible);
-    document.addEventListener("visibilitychange", handleFocusOrVisible);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
 
-    // Gentle fallback poll while visible in case a WebSocket briefly drops on iPad/mobile
+    // Back off safety-net poll to 60s when Broadcast is subscribed, 15s fallback if disconnected
+    const settingsTopic = `vocab-battle-settings:${teacherId}`;
     const pollTimer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (document.hidden || document.visibilityState !== "visible") return;
+      const channels = supabase.getChannels?.() ?? [];
+      const settingsChannel = channels.find(
+        (ch) => ch.topic === `realtime:${settingsTopic}` || ch.topic === settingsTopic,
+      );
+      const isSubscribed = settingsChannel?.state === "joined";
+      const minIntervalMs = isSubscribed ? 60_000 : 15_000;
+      if (Date.now() - lastRefreshAtRef.current >= minIntervalMs) {
         void refreshLobby();
       }
     }, 15_000);
 
     return () => {
       unsubscribe();
-      window.removeEventListener("focus", handleFocusOrVisible);
-      document.removeEventListener("visibilitychange", handleFocusOrVisible);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       window.clearInterval(pollTimer);
     };
   }, [studentId, teacherId, refreshLobby]);

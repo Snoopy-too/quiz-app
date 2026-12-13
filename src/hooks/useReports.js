@@ -1,6 +1,18 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "../supabaseClient";
 import { useTranslation } from "react-i18next";
+
+function isMissingRpcError(error) {
+  if (!error) return false;
+  if (error.code === "42883" || error.code === "PGRST202") return true;
+  return /Could not find the function/i.test(error.message || "");
+}
+
+function readEmbeddedCount(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+  if (typeof rows[0]?.count === "number") return rows[0].count;
+  return rows.length;
+}
 
 export function useReports({ setView, initialQuizId, onClearInitialQuizId, teacherId }) {
   const { t } = useTranslation();
@@ -15,13 +27,15 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
   const [alertModal, setAlertModal] = useState({ isOpen: false, title: "", message: "", type: "info" });
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: "", message: "", onConfirm: null });
   const [studentPerformance, setStudentPerformance] = useState([]);
-  const [studentPerformanceLoading, setStudentPerformanceLoading] = useState(true);
+  const [studentPerformanceLoading, setStudentPerformanceLoading] = useState(false);
   const [sortConfig, setSortConfig] = useState({ key: 'date', direction: 'desc' });
   const [studentSortConfig, setStudentSortConfig] = useState({ key: 'student', direction: 'asc' });
   const [quizStudentSortConfig, setQuizStudentSortConfig] = useState({ key: 'score', direction: 'desc' });
   const [reportTab, setReportTab] = useState('all'); // 'all' | 'course' | 'non-course' | 'survey'
   const [showStudentPerformance, setShowStudentPerformance] = useState(false);
   const [teacherName, setTeacherName] = useState("");
+  const hasLoadedStudentPerformanceRef = useRef(null);
+  const teacherScopeKey = teacherId || "__self__";
 
   useEffect(() => {
     if (teacherId) {
@@ -39,9 +53,16 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
   }, [teacherId]);
 
   useEffect(() => {
+    hasLoadedStudentPerformanceRef.current = null;
+    setStudentPerformance([]);
     fetchTeacherQuizzes();
-    fetchStudentPerformance();
   }, [teacherId]);
+
+  useEffect(() => {
+    if (!showStudentPerformance) return;
+    if (hasLoadedStudentPerformanceRef.current === teacherScopeKey) return;
+    fetchStudentPerformance();
+  }, [showStudentPerformance, teacherScopeKey]);
 
   useEffect(() => {
     if (initialQuizId && quizzes.length > 0) {
@@ -62,12 +83,29 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
   }, []);
 
   const fetchStudentPerformance = async () => {
+    setStudentPerformanceLoading(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
       const effectiveTeacherId = teacherId || user.id;
+      const scopeKey = teacherId || "__self__";
 
+      const { data: rpcData, error: rpcError } = await supabase.rpc(
+        "get_teacher_student_performance",
+        { p_teacher_id: effectiveTeacherId },
+      );
+
+      if (!rpcError && Array.isArray(rpcData)) {
+        hasLoadedStudentPerformanceRef.current = scopeKey;
+        setStudentPerformance(rpcData);
+        return;
+      }
+      if (rpcError && !isMissingRpcError(rpcError)) {
+        throw rpcError;
+      }
+
+      // Fallback when Wave 2 RPC has not been applied yet:
       // 1. Get teacher's students
       const { data: students, error: studentsError } = await supabase
         .from('users')
@@ -77,39 +115,46 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
 
       if (studentsError) throw studentsError;
 
-      const studentIds = students.map(s => s.id);
+      const studentIds = (students || []).map(s => s.id);
+      if (studentIds.length === 0) {
+        hasLoadedStudentPerformanceRef.current = scopeKey;
+        setStudentPerformance([]);
+        return;
+      }
 
-      // 2. Get all session participations for these students with quiz info
-      const { data: participations, error: participationsError } = await supabase
-        .from('session_participants')
-        .select(`
-          user_id,
-          quiz_answers ( is_correct ),
-          session_id,
-          quiz_sessions (
-            quiz_id,
-            status,
-            quizzes ( is_course_material, is_survey, questions ( id ) )
-          )
-        `)
-        .in('user_id', studentIds);
+      // 2. Get session participations & completed assignments in parallel
+      const [participationsRes, assignmentsRes] = await Promise.all([
+        supabase
+          .from('session_participants')
+          .select(`
+            user_id,
+            quiz_answers ( is_correct ),
+            session_id,
+            quiz_sessions (
+              quiz_id,
+              status,
+              quizzes ( is_course_material, is_survey, questions ( count ) )
+            )
+          `)
+          .in('user_id', studentIds),
+        supabase
+          .from('quiz_assignments')
+          .select(`
+             id,
+             student_id,
+             total_questions,
+             assignment_answers ( is_correct ),
+             quizzes ( is_course_material, is_survey, questions ( count ) )
+          `)
+          .in('student_id', studentIds)
+          .eq('status', 'completed'),
+      ]);
 
-      if (participationsError) throw participationsError;
+      if (participationsRes.error) throw participationsRes.error;
+      if (assignmentsRes.error) throw assignmentsRes.error;
 
-      // 2b. Get all completed assignments
-      const { data: assignments, error: assignmentsError } = await supabase
-        .from('quiz_assignments')
-        .select(`
-           id,
-           student_id,
-           total_questions,
-           assignment_answers ( is_correct ),
-           quizzes ( is_course_material, is_survey, questions ( id ) )
-        `)
-        .in('student_id', studentIds)
-        .eq('status', 'completed');
-
-      if (assignmentsError) throw assignmentsError;
+      const participations = participationsRes.data || [];
+      const assignments = assignmentsRes.data || [];
 
       const completedParticipations = participations.filter(
         p => p.quiz_sessions?.status === 'completed' && !p.quiz_sessions?.quizzes?.is_survey
@@ -118,10 +163,24 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
         a => !a.quizzes?.is_survey
       );
 
+      const participationsByStudent = new Map();
+      completedParticipations.forEach((p) => {
+        const list = participationsByStudent.get(p.user_id) || [];
+        list.push(p);
+        participationsByStudent.set(p.user_id, list);
+      });
+
+      const assignmentsByStudent = new Map();
+      completedAssignments.forEach((a) => {
+        const list = assignmentsByStudent.get(a.student_id) || [];
+        list.push(a);
+        assignmentsByStudent.set(a.student_id, list);
+      });
+
       // 3. Process the data
       const performanceData = students.map(student => {
-        const studentParticipations = completedParticipations.filter(p => p.user_id === student.id);
-        const studentAssignments = completedAssignments.filter(a => a.student_id === student.id);
+        const studentParticipations = participationsByStudent.get(student.id) || [];
+        const studentAssignments = assignmentsByStudent.get(student.id) || [];
 
         const quizzesParticipated = new Set(studentParticipations.map(p => p.session_id)).size + studentAssignments.length;
 
@@ -135,7 +194,7 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
         studentParticipations.forEach(p => {
           const isCourseMaterial = p.quiz_sessions?.quizzes?.is_course_material !== false;
           const correct = p.quiz_answers.filter(a => a.is_correct).length;
-          const answered = p.quiz_sessions?.quizzes?.questions?.length || p.quiz_answers.length;
+          const answered = readEmbeddedCount(p.quiz_sessions?.quizzes?.questions) || p.quiz_answers.length;
 
           totalCorrect += correct;
           totalAnswered += answered;
@@ -152,7 +211,7 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
         studentAssignments.forEach(a => {
           const isCourseMaterial = a.quizzes?.is_course_material !== false;
           const correct = a.assignment_answers.filter(ans => ans.is_correct).length;
-          const answered = a.total_questions || a.quizzes?.questions?.length || a.assignment_answers.length;
+          const answered = a.total_questions || readEmbeddedCount(a.quizzes?.questions) || a.assignment_answers.length;
 
           totalCorrect += correct;
           totalAnswered += answered;
@@ -181,6 +240,7 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
         };
       });
 
+      hasLoadedStudentPerformanceRef.current = scopeKey;
       setStudentPerformance(performanceData);
     } catch (err) {
       setError(err.message);
@@ -260,82 +320,97 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
     try {
       setLoading(true);
 
-      const { data: sessions, error: sessError } = await supabase
-        .from("quiz_sessions")
-        .select("id, created_at, status")
-        .eq("quiz_id", quizId)
-        .eq("status", "completed");
+      // Phase 1: independent quiz-level queries in parallel
+      const [sessionsRes, assignmentsRes, questionsRes] = await Promise.all([
+        supabase
+          .from("quiz_sessions")
+          .select("id, created_at, status")
+          .eq("quiz_id", quizId)
+          .eq("status", "completed"),
+        supabase
+          .from("quiz_assignments")
+          .select(`
+            id,
+            completed_at,
+            score,
+            status,
+            student_id,
+            users:student_id(name, email, student_id)
+          `)
+          .eq("quiz_id", quizId)
+          .eq("status", "completed"),
+        supabase
+          .from("questions")
+          .select("*")
+          .eq("quiz_id", quizId)
+          .order("order_index", { ascending: true }),
+      ]);
 
-      if (sessError) throw sessError;
+      if (sessionsRes.error) throw sessionsRes.error;
+      if (assignmentsRes.error) throw assignmentsRes.error;
+      if (questionsRes.error) throw questionsRes.error;
+
+      const sessions = sessionsRes.data || [];
+      const assignments = assignmentsRes.data || [];
+      const questions = questionsRes.data || [];
 
       const sessionIds = sessions.map(s => s.id);
-      const { data: participants, error: partError } = await supabase
-        .from("session_participants")
-        .select(`
-          id,
-          user_id,
-          session_id,
-          score,
-          joined_at,
-          users(name, email, student_id)
-        `)
-        .in("session_id", sessionIds);
+      const assignmentIds = assignments.map(a => a.id);
 
-      if (partError) throw partError;
+      // Phase 2: participant and answer queries in parallel (guarded against empty .in(...))
+      const [participantsRes, sessionAnswersRes, assignmentAnswersRes] = await Promise.all([
+        sessionIds.length > 0
+          ? supabase
+              .from("session_participants")
+              .select(`
+                id,
+                user_id,
+                session_id,
+                score,
+                joined_at,
+                users(name, email, student_id)
+              `)
+              .in("session_id", sessionIds)
+          : Promise.resolve({ data: [], error: null }),
+        sessionIds.length > 0
+          ? supabase
+              .from("quiz_answers")
+              .select(`
+                question_id,
+                selected_option_index,
+                is_correct,
+                points_earned,
+                participant_id
+              `)
+              .in("session_id", sessionIds)
+          : Promise.resolve({ data: [], error: null }),
+        assignmentIds.length > 0
+          ? supabase
+              .from("assignment_answers")
+              .select(`
+                question_id,
+                selected_option_index,
+                is_correct,
+                points_earned,
+                assignment_id
+              `)
+              .in("assignment_id", assignmentIds)
+          : Promise.resolve({ data: [], error: null }),
+      ]);
 
-      const participantIds = participants?.map(p => p.id) || [];
-      const { data: sessionAnswers, error: ansError } = await supabase
-        .from("quiz_answers")
-        .select(`
-          question_id,
-          selected_option_index,
-          is_correct,
-          points_earned,
-          participant_id
-        `)
-        .in("participant_id", participantIds);
+      if (participantsRes.error) throw participantsRes.error;
+      if (sessionAnswersRes.error) throw sessionAnswersRes.error;
+      if (assignmentAnswersRes.error) throw assignmentAnswersRes.error;
 
-      if (ansError) throw ansError;
-
-      const { data: assignments, error: assError } = await supabase
-        .from("quiz_assignments")
-        .select(`
-          id,
-          completed_at,
-          score,
-          status,
-          student_id,
-          users:student_id(name, email, student_id)
-        `)
-        .eq("quiz_id", quizId)
-        .eq("status", "completed");
-
-      if (assError) throw assError;
-
-      const assignmentIds = assignments?.map(a => a.id) || [];
-      const { data: assignmentAnswers, error: aaError } = await supabase
-        .from("assignment_answers")
-        .select(`
-          question_id,
-          selected_option_index,
-          is_correct,
-          points_earned,
-          assignment_id
-        `)
-        .in("assignment_id", assignmentIds);
-
-      if (aaError) throw aaError;
-
-      const { data: questions, error: qErr } = await supabase
-        .from("questions")
-        .select("*")
-        .eq("quiz_id", quizId)
-        .order("order_index", { ascending: true });
-
-      if (qErr) throw qErr;
+      const participants = participantsRes.data || [];
+      const participantIdSet = new Set(participants.map(p => p.id));
+      const sessionAnswers = (sessionAnswersRes.data || []).filter(a =>
+        participantIdSet.has(a.participant_id)
+      );
+      const assignmentAnswers = assignmentAnswersRes.data || [];
 
       const unifiedParticipants = [
-        ...(participants || []).map(p => ({
+        ...participants.map(p => ({
           id: p.id,
           userId: p.user_id,
           name: p.users?.name || "Unknown",
@@ -346,7 +421,7 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
           sourceId: p.session_id,
           takenAt: p.joined_at
         })),
-        ...(assignments || []).map(a => ({
+        ...assignments.map(a => ({
           id: a.id,
           userId: a.student_id,
           name: a.users?.name || "Unknown",
@@ -359,19 +434,40 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
         }))
       ];
 
-      const unifiedAnswers = [
-        ...(sessionAnswers || []),
-        ...(assignmentAnswers || []).map(a => ({
-          ...a,
-          participant_id: a.assignment_id
-        }))
-      ];
+      const answersByQuestionId = new Map();
+      const answersByParticipantId = new Map();
+      let totalAnswersCount = 0;
+      let correctAnswersCount = 0;
 
-      const totalSessions = sessions?.length || 0;
-      const totalAssignments = assignments?.length || 0;
+      const indexAnswer = (answer, participantKey) => {
+        totalAnswersCount += 1;
+        if (answer.is_correct) {
+          correctAnswersCount += 1;
+        }
+        if (answer.question_id) {
+          let qList = answersByQuestionId.get(answer.question_id);
+          if (!qList) {
+            qList = [];
+            answersByQuestionId.set(answer.question_id, qList);
+          }
+          qList.push(answer);
+        }
+        if (participantKey) {
+          let pList = answersByParticipantId.get(participantKey);
+          if (!pList) {
+            pList = [];
+            answersByParticipantId.set(participantKey, pList);
+          }
+          pList.push(answer);
+        }
+      };
+
+      sessionAnswers.forEach(a => indexAnswer(a, a.participant_id));
+      assignmentAnswers.forEach(a => indexAnswer(a, a.assignment_id));
+
+      const totalSessions = sessions.length;
+      const totalAssignments = assignments.length;
       const totalParticipants = unifiedParticipants.length;
-      const totalAnswersCount = unifiedAnswers.length;
-      const correctAnswersCount = unifiedAnswers.filter(a => a.is_correct).length;
 
       const averageScore = totalParticipants > 0
         ? (unifiedParticipants.reduce((sum, p) => sum + (p.score || 0), 0) / totalParticipants).toFixed(0)
@@ -381,24 +477,32 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
         ? ((correctAnswersCount / totalAnswersCount) * 100).toFixed(1)
         : 0;
 
-      const questionAnalytics = questions?.map(q => {
-        const questionAnswers = unifiedAnswers.filter(a => a.question_id === q.id);
-        const correct = questionAnswers.filter(a => a.is_correct).length;
+      const questionAnalytics = questions.map(q => {
+        const questionAnswers = answersByQuestionId.get(q.id) || [];
         const total = questionAnswers.length;
-        const accuracy = total > 0 ? ((correct / total) * 100).toFixed(1) : 0;
-
+        let correct = 0;
         const optionCounts = {};
         q.options?.forEach((_, idx) => {
-          optionCounts[idx] = questionAnswers.filter(a => a.selected_option_index === idx).length;
+          optionCounts[idx] = 0;
         });
-
-        const wrongAnswers = questionAnswers.filter(a => !a.is_correct);
         const wrongOptionCounts = {};
-        wrongAnswers.forEach(a => {
-          if (a.selected_option_index !== null && a.selected_option_index !== undefined) {
+
+        for (const a of questionAnswers) {
+          if (a.is_correct) {
+            correct += 1;
+          } else if (a.selected_option_index !== null && a.selected_option_index !== undefined) {
             wrongOptionCounts[a.selected_option_index] = (wrongOptionCounts[a.selected_option_index] || 0) + 1;
           }
-        });
+          if (
+            a.selected_option_index !== null &&
+            a.selected_option_index !== undefined &&
+            Object.prototype.hasOwnProperty.call(optionCounts, a.selected_option_index)
+          ) {
+            optionCounts[a.selected_option_index] += 1;
+          }
+        }
+
+        const accuracy = total > 0 ? ((correct / total) * 100).toFixed(1) : 0;
         const mostCommonWrong = Object.entries(wrongOptionCounts).sort((a, b) => b[1] - a[1])[0];
 
         return {
@@ -414,12 +518,15 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
           } : null,
           difficultyKey: accuracy > 80 ? "difficultyEasy" : accuracy > 50 ? "difficultyMedium" : "difficultyHard"
         };
-      }) || [];
+      });
 
-      const totalQuizQuestions = questions?.length || 0;
+      const totalQuizQuestions = questions.length;
       const studentPerformanceData = unifiedParticipants.map(p => {
-        const studentAnswers = unifiedAnswers.filter(a => a.participant_id === p.id);
-        const correct = studentAnswers.filter(a => a.is_correct).length;
+        const studentAnswers = answersByParticipantId.get(p.id) || [];
+        let correct = 0;
+        for (const a of studentAnswers) {
+          if (a.is_correct) correct += 1;
+        }
         const total = totalQuizQuestions || studentAnswers.length;
 
         return {

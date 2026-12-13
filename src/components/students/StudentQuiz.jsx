@@ -30,10 +30,13 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
   const [questions, setQuestions] = useState([]);
   const questionsRef = useRef([]);
   const sessionRef = useRef(null);
-  const realtimeAliveRef = useRef(false);
+  const realtimeStatusRef = useRef(null);
   const currentQuestionIndexRef = useRef(null);
   const pollTimerRef = useRef(null);
   const submittingRef = useRef(false);
+  const hasCheckedInitialRejoinAnswerRef = useRef(false);
+  const teamMetaRef = useRef(null);
+  const fetchTeamInfoRef = useRef(null);
   const [selectedOption, setSelectedOption] = useState(null);
   const [hasAnswered, setHasAnswered] = useState(false);
   const [timeRemaining, setTimeRemaining] = useState(0);
@@ -137,12 +140,14 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
     }
   }, [session?.status, session?.current_question_index, session?.id, session?.mode, questions, loading]);
 
-  // Effect to check if user already answered the current question (reconnection case)
+  // Effect to check if user already answered the current question (initial rejoin/mount only)
   useEffect(() => {
-    const checkExistingAnswer = async () => {
-      if (!currentQuestion || !participant) return;
+    if (!currentQuestion || !participant) return;
+    if (hasCheckedInitialRejoinAnswerRef.current) return;
 
-      console.log('[StudentQuiz] Checking for existing answer for question:', currentQuestion.id);
+    let cancelled = false;
+    const checkExistingAnswer = async () => {
+      console.log('[StudentQuiz] Checking for existing answer on initial rejoin for question:', currentQuestion.id);
       try {
         const { data: existingAnswer } = await supabase
           .from("quiz_answers")
@@ -151,6 +156,9 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
           .eq("participant_id", participant.id)
           .eq("question_id", currentQuestion.id)
           .maybeSingle();
+
+        if (cancelled) return;
+        hasCheckedInitialRejoinAnswerRef.current = true;
 
         if (existingAnswer) {
           console.log('[StudentQuiz] Reconnecting: Restoring previous answer:', existingAnswer);
@@ -172,12 +180,18 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
           setAnswerRevealCountdown(0);
         }
       } catch (err) {
+        if (!cancelled) {
+          hasCheckedInitialRejoinAnswerRef.current = true;
+        }
         console.error('[StudentQuiz] Error checking existing answer:', err);
       }
     };
 
     checkExistingAnswer();
-  }, [currentQuestion?.id, participant?.id]);
+    return () => {
+      cancelled = true;
+    };
+  }, [currentQuestion?.id, participant?.id, sessionId]);
 
   const patchQuestionCorrectOption = (questionId, correctIdx) => {
     if (typeof correctIdx !== "number") return;
@@ -234,43 +248,81 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
     sessionRef.current = session;
   }, [session]);
 
-  // Separate effect for realtime subscriptions and polling
+  // Separate effect for realtime subscriptions and conditional fallback polling
   // Gated behind loading to avoid race condition with joinSession
   useEffect(() => {
     if (!sessionId || loading) return;
 
-    const cleanup = setupRealtimeSubscriptions();
+    let isMounted = true;
+    realtimeStatusRef.current = null;
 
-    // Fallback polling — backs off to 8s when realtime is delivering updates
-    const schedulePoll = () => {
-      const interval = realtimeAliveRef.current ? 8000 : 3000;
-      pollTimerRef.current = setTimeout(async () => {
-        try {
-          const { data: sessionData, error } = await supabase
-            .from("quiz_sessions")
-            .select("*")
-            .eq("id", sessionId)
-            .single();
+    const pollSessionState = async () => {
+      if (!isMounted) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const latest = sessionRef.current;
+      if (latest?.status === "completed" || latest?.status === "cancelled") return;
 
-          if (!error && sessionData) {
-            setSession(prev => {
-              if (!prev || prev.status !== sessionData.status || prev.current_question_index !== sessionData.current_question_index) {
-                return sessionData;
-              }
-              return prev;
-            });
-          }
-        } catch (err) {
-          console.error('[StudentQuiz] Error polling session:', err);
+      try {
+        const { data: sessionData, error } = await supabase
+          .from("quiz_sessions")
+          .select("*")
+          .eq("id", sessionId)
+          .single();
+
+        if (isMounted && !error && sessionData) {
+          setSession(prev => {
+            if (!prev || prev.status !== sessionData.status || prev.current_question_index !== sessionData.current_question_index) {
+              return sessionData;
+            }
+            return prev;
+          });
         }
+      } catch (err) {
+        console.error('[StudentQuiz] Error polling session:', err);
+      }
+    };
+
+    const schedulePoll = (delayOverride = null) => {
+      clearTimeout(pollTimerRef.current);
+      if (!isMounted) return;
+      const latest = sessionRef.current;
+      if (latest?.status === "completed" || latest?.status === "cancelled") return;
+
+      const interval =
+        delayOverride ?? (realtimeStatusRef.current === "SUBSCRIBED" ? 25000 : 3000);
+      pollTimerRef.current = setTimeout(async () => {
+        if (!isMounted) return;
+        await pollSessionState();
         schedulePoll();
       }, interval);
     };
-    schedulePoll();
+
+    const cleanup = setupRealtimeSubscriptions((status) => {
+      if (!isMounted) return;
+      if (status === "SUBSCRIBED") {
+        schedulePoll(25000);
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+        schedulePoll(3000);
+      }
+    });
+
+    schedulePoll(3000);
+
+    const handleVisibilityChange = () => {
+      if (!isMounted || document.hidden) return;
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
+        pollSessionState();
+        schedulePoll(3000);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
+      isMounted = false;
+      realtimeStatusRef.current = null;
       cleanup();
       clearTimeout(pollTimerRef.current);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [sessionId, loading]);
 
@@ -279,29 +331,54 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
     questionsRef.current = questions;
   }, [questions]);
 
-  // Poll team details when waiting in Team Mode
+  // Poll team details when waiting in Team Mode (visibility-aware + backoff when Realtime SUBSCRIBED)
   useEffect(() => {
     if (session?.mode !== "team" || session?.status !== "waiting" || !participant?.team_id) {
+      fetchTeamInfoRef.current = null;
       return;
     }
 
     let isMounted = true;
+    let teamPollTimer = null;
+    const teamId = participant.team_id;
+
     const fetchTeamInfo = async () => {
+      if (!isMounted) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+
       try {
-        const { data: teamData, error: teamErr } = await supabase
-          .from("teams")
-          .select("id, name, team_code, is_shared_device")
-          .eq("id", participant.team_id)
-          .maybeSingle();
+        const hasCachedMeta = teamMetaRef.current && teamMetaRef.current.id === teamId;
+        let teamData = hasCachedMeta ? teamMetaRef.current : null;
+        let membersData = null;
+        let memErr = null;
 
-        if (teamErr || !teamData) return;
+        if (!hasCachedMeta) {
+          const [teamRes, membersRes] = await Promise.all([
+            supabase
+              .from("teams")
+              .select("id, name, team_code, is_shared_device")
+              .eq("id", teamId)
+              .maybeSingle(),
+            supabase
+              .from("team_members")
+              .select("id, student_id, users(name)")
+              .eq("team_id", teamId),
+          ]);
+          if (teamRes.error || !teamRes.data) return;
+          teamData = teamRes.data;
+          teamMetaRef.current = teamData;
+          membersData = membersRes.data;
+          memErr = membersRes.error;
+        } else {
+          const membersRes = await supabase
+            .from("team_members")
+            .select("id, student_id, users(name)")
+            .eq("team_id", teamId);
+          membersData = membersRes.data;
+          memErr = membersRes.error;
+        }
 
-        const { data: membersData, error: memErr } = await supabase
-          .from("team_members")
-          .select("id, student_id, users(name)")
-          .eq("team_id", participant.team_id);
-
-        if (!memErr && isMounted) {
+        if (!memErr && isMounted && teamData) {
           const membersList = (membersData || []).map((m) => m.users?.name || t('common.student'));
           setTeamInfo({
             name: teamData.name,
@@ -315,11 +392,34 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
       }
     };
 
+    fetchTeamInfoRef.current = fetchTeamInfo;
+
+    const scheduleTeamPoll = () => {
+      clearTimeout(teamPollTimer);
+      if (!isMounted) return;
+      const delay = realtimeStatusRef.current === "SUBSCRIBED" ? 8000 : 3000;
+      teamPollTimer = setTimeout(async () => {
+        if (!isMounted) return;
+        await fetchTeamInfo();
+        scheduleTeamPoll();
+      }, delay);
+    };
+
+    const handleVisibilityChange = () => {
+      if (!isMounted || document.hidden) return;
+      fetchTeamInfo();
+      scheduleTeamPoll();
+    };
+
     fetchTeamInfo();
-    const interval = setInterval(fetchTeamInfo, 3000);
+    scheduleTeamPoll();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
       isMounted = false;
-      clearInterval(interval);
+      fetchTeamInfoRef.current = null;
+      clearTimeout(teamPollTimer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [session?.mode, session?.status, participant?.team_id, t]);
 
@@ -355,6 +455,8 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
   };
 
   const joinSession = async () => {
+    hasCheckedInitialRejoinAnswerRef.current = false;
+    teamMetaRef.current = null;
     try {
       // Load session - avoid .single() due to PostgreSQL 'mode' column conflict
       const { data: sessionData, error: sessionError } = await supabase
@@ -482,6 +584,13 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
         setSession(latestSessionData[0]);
       }
 
+      // Only run the rejoin answer recovery query if we joined mid-question or mid-results;
+      // normal live joins (waiting/active) transition cleanly without any recovery fetch.
+      const initialStatus = latestSessionData?.[0]?.status ?? session.status;
+      if (initialStatus !== "question_active" && initialStatus !== "showing_results") {
+        hasCheckedInitialRejoinAnswerRef.current = true;
+      }
+
       setLoading(false);
     } catch (err) {
       setError(err.message);
@@ -489,8 +598,8 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
     }
   };
 
-  const setupRealtimeSubscriptions = () => {
-    const sessionChannel = supabase
+  const setupRealtimeSubscriptions = (onStatusChange) => {
+    let sessionChannel = supabase
       .channel(`student-session-${sessionId}`)
       .on(
         "postgres_changes",
@@ -501,73 +610,112 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
           filter: `id=eq.${sessionId}`,
         },
         (payload) => {
-          realtimeAliveRef.current = true;
           setSession(payload.new);
         }
-      )
-      .subscribe((status) => {
-        if (status === 'CHANNEL_ERROR') {
-          console.error('[StudentQuiz] Error subscribing to session channel');
+      );
+
+    if (participant?.team_id) {
+      sessionChannel = sessionChannel.on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "team_members",
+          filter: `team_id=eq.${participant.team_id}`,
+        },
+        () => {
+          fetchTeamInfoRef.current?.();
         }
-      });
+      );
+    }
+
+    sessionChannel.subscribe((status) => {
+      realtimeStatusRef.current = status;
+      onStatusChange?.(status);
+      if (status === 'CHANNEL_ERROR') {
+        console.error('[StudentQuiz] Error subscribing to session channel');
+      }
+    });
 
     return () => {
-      sessionChannel.unsubscribe();
+      realtimeStatusRef.current = null;
+      supabase.removeChannel(sessionChannel);
     };
   };
 
   // Countdown timer effect
+  const isCountdownActive = showCountdown && countdown > 0;
   useEffect(() => {
-    if (showCountdown && countdown > 0) {
-      const timer = setTimeout(() => {
-        setCountdown(countdown - 1);
-      }, 1000);
-      return () => clearTimeout(timer);
-    } else if (showCountdown && countdown === 0) {
+    if (!isCountdownActive) return;
+    const timer = setInterval(() => {
+      setCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isCountdownActive]);
+
+  useEffect(() => {
+    if (showCountdown && countdown === 0) {
       setShowCountdown(false);
     }
   }, [showCountdown, countdown]);
 
   // Thinking time countdown effect (Team & Defuse modes: 5s before 4s answer reveal)
+  const isThinkingCountdownActive =
+    session?.status === "question_active" && isThinkingTime && thinkingCountdown > 0;
   useEffect(() => {
-    if (session?.status === "question_active" && isThinkingTime && thinkingCountdown > 0) {
-      const timer = setTimeout(() => {
-        setThinkingCountdown((prev) => prev - 1);
-      }, 1000);
-      return () => clearTimeout(timer);
-    } else if (session?.status === "question_active" && isThinkingTime && thinkingCountdown === 0) {
+    if (!isThinkingCountdownActive) return;
+    const timer = setInterval(() => {
+      setThinkingCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isThinkingCountdownActive]);
+
+  useEffect(() => {
+    if (session?.status === "question_active" && isThinkingTime && thinkingCountdown === 0) {
       setIsThinkingTime(false);
     }
   }, [session?.status, isThinkingTime, thinkingCountdown]);
 
   // Answer reveal countdown effect - show answers after 4 seconds (waits for thinking time to finish)
+  const isRevealCountdownActive =
+    session?.status === "question_active" &&
+    !isThinkingTime &&
+    !showAnswers &&
+    answerRevealCountdown > 0;
   useEffect(() => {
-    if (session?.status === "question_active" && !isThinkingTime && !showAnswers && answerRevealCountdown > 0) {
-      const timer = setTimeout(() => {
-        setAnswerRevealCountdown((prev) => prev - 1);
-      }, 1000);
-      return () => clearTimeout(timer);
-    } else if (session?.status === "question_active" && !isThinkingTime && answerRevealCountdown === 0 && !showAnswers) {
+    if (!isRevealCountdownActive) return;
+    const timer = setInterval(() => {
+      setAnswerRevealCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isRevealCountdownActive]);
+
+  useEffect(() => {
+    if (
+      session?.status === "question_active" &&
+      !isThinkingTime &&
+      answerRevealCountdown === 0 &&
+      !showAnswers
+    ) {
       setShowAnswers(true);
     }
   }, [session?.status, isThinkingTime, answerRevealCountdown, showAnswers]);
 
   // Timer countdown - only starts after answers are revealed (Classic / Team modes)
+  const isQuestionTimerActive =
+    session?.mode !== "defuse" &&
+    session?.status === "question_active" &&
+    !isThinkingTime &&
+    timeRemaining > 0 &&
+    !hasAnswered &&
+    showAnswers;
   useEffect(() => {
-    if (session?.mode !== "defuse" && session?.status === "question_active" && timeRemaining > 0 && !hasAnswered && showAnswers) {
-      const timer = setInterval(() => {
-        setTimeRemaining((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-
-      return () => clearInterval(timer);
-    }
-  }, [session?.mode, session?.status, timeRemaining, hasAnswered, showAnswers]);
+    if (!isQuestionTimerActive) return;
+    const timer = setInterval(() => {
+      setTimeRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isQuestionTimerActive]);
 
   // Synchronize Defuse Mode timer from session updates
   useEffect(() => {
@@ -595,29 +743,33 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
   ]);
 
   // Defuse Mode master countdown on student side while question is active
+  const isBombTimerActive =
+    session?.mode === "defuse" &&
+    session?.status === "question_active" &&
+    bombTimeRemaining > 0 &&
+    showAnswers &&
+    !exploded;
+  useEffect(() => {
+    if (!isBombTimerActive) return;
+    const timer = setInterval(() => {
+      setBombTimeRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isBombTimerActive]);
+
   useEffect(() => {
     if (
       session?.mode === "defuse" &&
       session?.status === "question_active" &&
-      bombTimeRemaining > 0 &&
       showAnswers &&
-      !exploded
+      !exploded &&
+      bombTotalTime > 0 &&
+      bombTimeRemaining === 0
     ) {
-      const timer = setInterval(() => {
-        setBombTimeRemaining((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            setExploded(true);
-            setShowExplosionAnim(true);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-
-      return () => clearInterval(timer);
+      setExploded(true);
+      setShowExplosionAnim(true);
     }
-  }, [session?.mode, session?.status, bombTimeRemaining, showAnswers, exploded]);
+  }, [session?.mode, session?.status, showAnswers, exploded, bombTotalTime, bombTimeRemaining]);
 
   const submitAnswer = async (optionIndex) => {
     if (hasAnswered || !currentQuestion || !participant) return;
@@ -730,7 +882,7 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
         backgroundImage: `url(${theme.background_image_url})`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-        backgroundAttachment: "fixed",
+        backgroundAttachment: "scroll",
       };
     }
     if (theme) {
@@ -743,7 +895,7 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
         backgroundImage: `url(${quiz.background_image_url})`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-        backgroundAttachment: "fixed",
+        backgroundAttachment: "scroll",
       };
     }
     return { background: DEFAULT_THEME_GRADIENT };

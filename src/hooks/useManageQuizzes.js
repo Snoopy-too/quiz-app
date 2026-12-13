@@ -39,6 +39,23 @@ export default function useManageQuizzes(appState) {
   const [mobileFolderPanelOpen, setMobileFolderPanelOpen] = useState(false);
   const [highlightedQuizId, setHighlightedQuizId] = useState(null);
   const quizGridRef = useRef(null);
+  const themesByIdRef = useRef({});
+  const cachedUserIdRef = useRef(appState?.currentUser?.id || null);
+
+  useEffect(() => {
+    if (appState?.currentUser?.id) {
+      cachedUserIdRef.current = appState.currentUser.id;
+    }
+  }, [appState?.currentUser?.id]);
+
+  const resolveUserId = useCallback(async () => {
+    if (appState?.currentUser?.id) return appState.currentUser.id;
+    if (cachedUserIdRef.current) return cachedUserIdRef.current;
+    const { data } = await supabase.auth.getUser();
+    const uid = data?.user?.id || null;
+    if (uid) cachedUserIdRef.current = uid;
+    return uid;
+  }, [appState?.currentUser?.id]);
 
   // Alert/Confirm modals
   const [alertModal, setAlertModal] = useState({ isOpen: false, title: "", message: "", type: "info" });
@@ -58,14 +75,51 @@ export default function useManageQuizzes(appState) {
   }, [activeFolder]);
 
   useEffect(() => {
+    let cancelled = false;
+
     const init = async () => {
-      const themesMap = await fetchThemes();
-      await fetchQuizzes(themesMap);
-      await fetchFolders();
+      const userId = await resolveUserId();
+      if (cancelled) return;
+      if (!userId) {
+        setError(t("errors.notAuthenticated"));
+        setLoading(false);
+        return;
+      }
+
+      const [themesMap, quizzesData] = await Promise.all([
+        fetchThemes(),
+        fetchQuizzesRaw(userId),
+        fetchFolders(userId),
+      ]);
+      if (cancelled) return;
+      if (quizzesData) {
+        setQuizzes(hydrateQuizzesWithThemes(quizzesData, themesMap));
+      }
+      setLoading(false);
     };
 
     init();
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const hydrateQuizzesWithThemes = (rows, themeMap = themesByIdRef.current) => {
+    return (rows || []).map((quiz) => {
+      const liveSessions = quiz.quiz_sessions || [];
+      const latestSession = liveSessions.length > 0
+        ? [...liveSessions].sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
+        : null;
+
+      return {
+        ...quiz,
+        questionCount: quiz.questions?.[0]?.count ?? (Array.isArray(quiz.questions) ? quiz.questions.length : 0),
+        assignmentCount: quiz.quiz_assignments?.[0]?.count || 0,
+        themeDetails: themeMap[quiz.theme_id] || null,
+        lastLiveDate: latestSession ? latestSession.created_at : null
+      };
+    });
+  };
 
   const fetchThemes = async () => {
     try {
@@ -80,6 +134,7 @@ export default function useManageQuizzes(appState) {
         mapped[theme.id] = theme;
       });
 
+      themesByIdRef.current = mapped;
       setThemesById(mapped);
       return mapped;
     } catch (err) {
@@ -88,55 +143,48 @@ export default function useManageQuizzes(appState) {
     }
   };
 
-  const fetchQuizzes = async (themeMap = themesById) => {
+  const fetchQuizzesRaw = async (userId) => {
     try {
-      const { data: user } = await supabase.auth.getUser();
-      if (!user?.user) {
+      const { data, error: fetchError } = await supabase
+        .from("quizzes")
+        .select("id, title, theme_id, background_image_url, category_id, folder_id, created_at, categories(name), questions(count), quiz_assignments(count), quiz_sessions(created_at, status)")
+        .eq("created_by", userId)
+        .order("created_at", { ascending: false });
+
+      if (fetchError) throw fetchError;
+      return data || [];
+    } catch (err) {
+      setError(err.message);
+      return null;
+    }
+  };
+
+  const fetchQuizzes = async (themeMap = themesByIdRef.current, explicitUserId = null) => {
+    try {
+      const userId = explicitUserId || (await resolveUserId());
+      if (!userId) {
         setError(t('errors.notAuthenticated'));
         return;
       }
 
-      const { data, error: fetchError } = await supabase
-        .from("quizzes")
-        .select("id, title, theme_id, background_image_url, category_id, folder_id, created_at, categories(name), questions(id), quiz_assignments(count), quiz_sessions(created_at, status)")
-        .eq("created_by", user.user.id)
-        .order("created_at", { ascending: false });
-
-      if (fetchError) throw fetchError;
-
-      // Add question count, assignment count, and last live date to each quiz
-      const quizzesWithCount = (data || []).map((quiz) => {
-        const liveSessions = quiz.quiz_sessions || [];
-        const latestSession = liveSessions.length > 0
-          ? [...liveSessions].sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
-          : null;
-
-        return {
-          ...quiz,
-          questionCount: quiz.questions?.length || 0,
-          assignmentCount: quiz.quiz_assignments?.[0]?.count || 0,
-          themeDetails: themeMap[quiz.theme_id] || null,
-          lastLiveDate: latestSession ? latestSession.created_at : null
-        };
-      });
-
-      setQuizzes(quizzesWithCount);
-    } catch (err) {
-      setError(err.message);
+      const data = await fetchQuizzesRaw(userId);
+      if (data) {
+        setQuizzes(hydrateQuizzesWithThemes(data, themeMap));
+      }
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchFolders = async () => {
+  const fetchFolders = async (explicitUserId = null) => {
     try {
-      const { data: user } = await supabase.auth.getUser();
-      if (!user?.user) return;
+      const userId = explicitUserId || (await resolveUserId());
+      if (!userId) return;
 
       const { data, error: fetchError } = await supabase
         .from("quiz_folders")
         .select("*")
-        .eq("created_by", user.user.id)
+        .eq("created_by", userId)
         .order("order_index", { ascending: true });
 
       if (fetchError) throw fetchError;
@@ -163,14 +211,15 @@ export default function useManageQuizzes(appState) {
 
     setCreatingFolder(true);
     try {
-      const { data: user } = await supabase.auth.getUser();
+      const userId = await resolveUserId();
+      if (!userId) return;
       const { error: insertError } = await supabase
         .from("quiz_folders")
         .insert([
           {
             name: newFolderName,
             parent_folder_id: selectedParentFolder,
-            created_by: user.user.id,
+            created_by: userId,
           },
         ]);
 
@@ -375,22 +424,22 @@ export default function useManageQuizzes(appState) {
 
   const handleDuplicate = async (quizId) => {
     try {
-      // Get original quiz
-      const { data: quiz, error: quizError } = await supabase
-        .from("quizzes")
-        .select("*")
-        .eq("id", quizId)
-        .single();
+      const [quizRes, questionsRes] = await Promise.all([
+        supabase
+          .from("quizzes")
+          .select("*")
+          .eq("id", quizId)
+          .single(),
+        supabase
+          .from("questions")
+          .select("*")
+          .eq("quiz_id", quizId),
+      ]);
 
-      if (quizError) throw quizError;
-
-      // Get questions
-      const { data: questions, error: questionsError } = await supabase
-        .from("questions")
-        .select("*")
-        .eq("quiz_id", quizId);
-
-      if (questionsError) throw questionsError;
+      if (quizRes.error) throw quizRes.error;
+      if (questionsRes.error) throw questionsRes.error;
+      const quiz = quizRes.data;
+      const questions = questionsRes.data;
 
       // Create new quiz
       const { data: newQuiz, error: newQuizError } = await supabase

@@ -27,11 +27,18 @@ import {
   completeBattleMatch,
   createBattleRematch,
   fetchBattleMatchById,
+  fetchBattleMatchStatus,
 } from "../infrastructure/vocabBattleRepository";
 import {
   subscribeVocabBattleChannel,
   type VocabBattleRealtimeClient,
 } from "../infrastructure/vocabBattleRealtime";
+
+export interface TorpedoFlightTiming {
+  shotId: string;
+  launchAtMs: number;
+  durationMs: number;
+}
 
 export interface UseVocabBattleMatchOptions {
   matchId: string | undefined;
@@ -48,8 +55,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
   const [error, setError] = useState<string | null>(null);
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
   const [channelStatus, setChannelStatus] = useState<string>("CONNECTING");
-  const [flightRemainingMs, setFlightRemainingMs] = useState<number>(0);
-  const [dudCooldownRemainingMs, setDudCooldownRemainingMs] = useState<number>(0);
+  const [flightTiming, setFlightTiming] = useState<TorpedoFlightTiming | null>(null);
+  const [isDudLocked, setIsDudLocked] = useState<boolean>(false);
   const [creatingRematch, setCreatingRematch] = useState(false);
   const [restartOffer, setRestartOffer] = useState<{
     requesterRole: PlayerRole;
@@ -65,6 +72,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
   const learningTimerRef = useRef<number | null>(null);
   const impactWatchdogRef = useRef<number | null>(null);
   const sinkingTimerRef = useRef<number | null>(null);
+  const dudUnlockTimerRef = useRef<number | null>(null);
   const sceneListenerRef = useRef<((effect: BattleSceneEffect) => void) | null>(null);
   const completedSentRef = useRef<boolean>(false);
   const onRematchNavRef = useRef(onRematchNavigate);
@@ -109,6 +117,21 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       window.clearTimeout(sinkingTimerRef.current);
       sinkingTimerRef.current = null;
     }
+    if (dudUnlockTimerRef.current !== null) {
+      window.clearTimeout(dudUnlockTimerRef.current);
+      dudUnlockTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleDudUnlock = useCallback((cooldownMs: number) => {
+    if (dudUnlockTimerRef.current !== null) {
+      window.clearTimeout(dudUnlockTimerRef.current);
+    }
+    setIsDudLocked(true);
+    dudUnlockTimerRef.current = window.setTimeout(() => {
+      dudUnlockTimerRef.current = null;
+      setIsDudLocked(false);
+    }, cooldownMs);
   }, []);
 
   const startSinkingCinematic = useCallback(() => {
@@ -181,6 +204,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       }
 
       clearTurnTimers();
+      setFlightTiming(null);
+      setIsDudLocked(false);
       const defenderRole = getOtherRole(curState.attackerRole);
       const nextState = applyTorpedoImpact(curState, overrideDudAttempts);
       updateBattleState(nextState);
@@ -262,6 +287,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         setRestartOffer(null);
         setPartnerLeftName(null);
         setIsSinkingCinematic(false);
+        setFlightTiming(null);
+        setIsDudLocked(false);
 
         if (fetched.status === "completed") {
           completedSentRef.current = true;
@@ -365,10 +392,17 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
   // Waiting-room fallback poll so host never misses guest join
   useEffect(() => {
     if (!matchId || match?.status !== "waiting") return;
+    let cancelled = false;
 
     const timer = window.setInterval(async () => {
+      if (document.hidden) return;
       try {
+        const statusSummary = await fetchBattleMatchStatus(matchId);
+        if (cancelled || !statusSummary || statusSummary.status === "waiting") {
+          return;
+        }
         const refreshed = await fetchBattleMatchById(matchId);
+        if (cancelled) return;
         if (refreshed && refreshed.status !== "waiting") {
           matchRef.current = refreshed;
           setMatch(refreshed);
@@ -387,7 +421,10 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       }
     }, 2000);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [matchId, match?.status, emitSceneEffect, updateBattleState]);
 
   const hasMatch = Boolean(match);
@@ -421,6 +458,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
 
       if (event.type === "rematch_created") {
         clearTurnTimers();
+        setFlightTiming(null);
+        setIsDudLocked(false);
         setIsSinkingCinematic(false);
         setRestartOffer(null);
         onRematchNavRef.current(event.nextMatchId);
@@ -442,6 +481,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
 
       if (event.type === "match_ended") {
         clearTurnTimers();
+        setFlightTiming(null);
+        setIsDudLocked(false);
         setIsSinkingCinematic(false);
         setRestartOffer(null);
         setPartnerLeftName(event.leaverName);
@@ -479,7 +520,14 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
             event.shotElapsedMs !== null
           ) {
             const shot = event.state.activeShot;
-            shotLaunchedPerfMsRef.current = performance.now() - event.shotElapsedMs;
+            const launchAtMs = performance.now() - event.shotElapsedMs;
+            shotLaunchedPerfMsRef.current = launchAtMs;
+            setFlightTiming({
+              shotId: shot.shotId,
+              launchAtMs,
+              durationMs: shot.travelDurationMs,
+            });
+            setIsDudLocked(false);
             const remainingMs = Math.max(500, shot.travelDurationMs - event.shotElapsedMs);
             emitSceneEffect({
               kind: "launch",
@@ -498,6 +546,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
             event.state.finishReason === "ship_sunk"
           ) {
             clearTurnTimers();
+            setFlightTiming(null);
+            setIsDudLocked(false);
             const sunkRole: PlayerRole = event.state.hostHp <= 0 ? "host" : "guest";
             emitSceneEffect({
               kind: "impact",
@@ -524,9 +574,14 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
           travelDurationMs: event.travelDurationMs,
         });
         updateBattleState(next);
-        shotLaunchedPerfMsRef.current = performance.now();
-        setFlightRemainingMs(event.travelDurationMs);
-        setDudCooldownRemainingMs(0);
+        const nowMs = performance.now();
+        shotLaunchedPerfMsRef.current = nowMs;
+        setFlightTiming({
+          shotId: event.shotId,
+          launchAtMs: nowMs,
+          durationMs: event.travelDurationMs,
+        });
+        setIsDudLocked(false);
 
         emitSceneEffect({
           kind: "launch",
@@ -554,6 +609,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
           nowMs: performance.now(),
         });
         updateBattleState(next);
+        scheduleDudUnlock(event.cooldownMs);
         emitSceneEffect({
           kind: "dud",
           shotId: event.shotId,
@@ -570,6 +626,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
           return;
         }
         clearTurnTimers();
+        setFlightTiming(null);
+        setIsDudLocked(false);
         const defenderRole = getOtherRole(curState.attackerRole);
         const progress = Math.min(
           0.95,
@@ -640,32 +698,15 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     emitSceneEffect,
     persistCompletion,
     scheduleLearningPauseEnd,
+    scheduleDudUnlock,
     scheduleShotTimers,
     startSinkingCinematic,
     triggerTorpedoImpact,
     updateBattleState,
   ]);
 
-  // Smooth HUD countdown tick while torpedo is in flight (20 Hz)
   const isFlightActive =
     battleState?.phase === "torpedo_in_flight" && Boolean(battleState.activeShot);
-
-  useEffect(() => {
-    if (!isFlightActive || !battleState?.activeShot) {
-      return;
-    }
-
-    const activeShot = battleState.activeShot;
-    const tick = () => {
-      const now = performance.now();
-      const elapsed = now - shotLaunchedPerfMsRef.current;
-      setFlightRemainingMs(Math.max(0, activeShot.travelDurationMs - elapsed));
-      setDudCooldownRemainingMs(Math.max(0, activeShot.dudCooldownUntilMs - now));
-    };
-
-    const interval = window.setInterval(tick, 50);
-    return () => window.clearInterval(interval);
-  }, [isFlightActive, battleState?.activeShot]);
 
   // Player actions
   const fireTorpedo = useCallback(
@@ -698,9 +739,14 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       if (next === curState) return;
 
       updateBattleState(next);
-      shotLaunchedPerfMsRef.current = performance.now();
-      setFlightRemainingMs(travelDurationMs);
-      setDudCooldownRemainingMs(0);
+      const nowMs = performance.now();
+      shotLaunchedPerfMsRef.current = nowMs;
+      setFlightTiming({
+        shotId,
+        launchAtMs: nowMs,
+        durationMs: travelDurationMs,
+      });
+      setIsDudLocked(false);
 
       emitSceneEffect({
         kind: "launch",
@@ -754,7 +800,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       if (outcome === "dud") {
         const next = applyDudTap(curState, { cooldownMs: DUD_COOLDOWN_MS, nowMs });
         updateBattleState(next);
-        setDudCooldownRemainingMs(DUD_COOLDOWN_MS);
+        scheduleDudUnlock(DUD_COOLDOWN_MS);
         emitSceneEffect({
           kind: "dud",
           shotId: shot.shotId,
@@ -772,6 +818,8 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
 
       // Intercept success!
       clearTurnTimers();
+      setFlightTiming(null);
+      setIsDudLocked(false);
       const elapsedMs = Math.max(0, nowMs - shotLaunchedPerfMsRef.current);
       const progress = Math.min(0.95, Math.max(0.08, elapsedMs / shot.travelDurationMs));
 
@@ -800,7 +848,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         checkpointBattleMatchState(curMatch.id, next);
       }
     },
-    [clearTurnTimers, emitSceneEffect, persistCompletion, updateBattleState],
+    [clearTurnTimers, emitSceneEffect, persistCompletion, scheduleDudUnlock, updateBattleState],
   );
 
   const requestRematch = useCallback(async () => {
@@ -927,6 +975,15 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
   const opponentId = myRole === "host" ? match?.guest_id : match?.host_id;
   const isOpponentOnline = Boolean(opponentId && onlineUserIds.includes(opponentId));
 
+  const activeFlightTiming =
+    isFlightActive && flightTiming && flightTiming.shotId === battleState?.activeShot?.shotId
+      ? flightTiming
+      : null;
+  const dudCooldownEndsAtMs =
+    isFlightActive && battleState?.activeShot && battleState.activeShot.dudCooldownUntilMs > 0
+      ? battleState.activeShot.dudCooldownUntilMs
+      : null;
+
   return {
     match,
     battleState,
@@ -935,8 +992,9 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     error,
     channelStatus,
     isOpponentOnline,
-    flightRemainingMs: isFlightActive ? flightRemainingMs : 0,
-    dudCooldownRemainingMs: isFlightActive ? dudCooldownRemainingMs : 0,
+    flightTiming: activeFlightTiming,
+    dudCooldownEndsAtMs,
+    isDudLocked: isFlightActive && isDudLocked,
     creatingRematch,
     restartOffer,
     partnerLeftName,

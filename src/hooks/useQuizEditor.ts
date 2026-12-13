@@ -203,18 +203,20 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
       setTouchedKeys({});
 
       try {
-        if (teacherId) {
-          try {
-            const loadedFolders = await fetchTeacherFolders(teacherId);
-            if (!cancelled) setFolders(loadedFolders);
-          } catch (folderErr) {
-            console.error("Failed to load folders:", folderErr);
-          }
-        }
+        const foldersPromise = teacherId
+          ? fetchTeacherFolders(teacherId).catch((folderErr) => {
+              console.error("Failed to load folders:", folderErr);
+              return [] as QuizFolder[];
+            })
+          : Promise.resolve([] as QuizFolder[]);
 
         if (quizId) {
-          const bundle = await loadQuizForEditor(quizId);
+          const [loadedFolders, bundle] = await Promise.all([
+            foldersPromise,
+            loadQuizForEditor(quizId),
+          ]);
           if (cancelled) return;
+          if (teacherId) setFolders(loadedFolders);
           setMetadata(bundle.quiz.metadata);
           setQuestions(bundle.questions);
           setCurrentTheme(bundle.theme);
@@ -223,8 +225,12 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
           setSaveStatus("idle");
           setPendingDraft(null);
         } else {
-          const defaultTheme = await fetchDefaultTheme().catch(() => null);
+          const [loadedFolders, defaultTheme] = await Promise.all([
+            foldersPromise,
+            fetchDefaultTheme().catch(() => null),
+          ]);
           if (cancelled) return;
+          if (teacherId) setFolders(loadedFolders);
           const initialFolder = readInitialFolderId();
           setMetadata({
             ...DEFAULT_METADATA,
@@ -322,33 +328,43 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
           }
         }
 
+        const [insertedBatch] = await Promise.all([
+          validInserts.length > 0
+            ? insertQuestionsBatchInDb(
+                quizId,
+                validInserts.map((item) => item.question),
+                0,
+                currentMeta.is_survey,
+                validInserts.map((item) => item.index),
+              )
+            : Promise.resolve([] as EditorQuestion[]),
+          Promise.all(
+            validUpdates.map(async (item) => {
+              await updateQuestionInDb(
+                item.question.id!,
+                item.question,
+                item.index,
+                currentMeta.is_survey,
+              );
+              dirtyQuestionKeysRef.current.delete(item.key);
+            }),
+          ),
+        ]);
+
         if (validInserts.length > 0) {
           const insertedByKey = new Map<string, EditorQuestion>();
-          for (const item of validInserts) {
-            const inserted = await insertQuestionInDb(
-              quizId,
-              item.question,
-              item.index,
-              currentMeta.is_survey,
-            );
-            insertedByKey.set(item.key, inserted);
-            dirtyQuestionKeysRef.current.delete(item.key);
-          }
+          validInserts.forEach((item, i) => {
+            const inserted = insertedBatch[i];
+            if (inserted) {
+              insertedByKey.set(item.key, inserted);
+              dirtyQuestionKeysRef.current.delete(item.key);
+            }
+          });
           setQuestions((prev) => {
             const next = prev.map((q, idx) => insertedByKey.get(getQuestionKey(q, idx)) ?? q);
             questionsRef.current = next;
             return next;
           });
-        }
-
-        for (const item of validUpdates) {
-          await updateQuestionInDb(
-            item.question.id!,
-            item.question,
-            item.index,
-            currentMeta.is_survey,
-          );
-          dirtyQuestionKeysRef.current.delete(item.key);
         }
 
         const stillDirty =
@@ -556,7 +572,7 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
       if (quizId && finalInserted.id) {
         const persistedIds = nextList.map((q) => q.id).filter((id): id is string => Boolean(id));
         if (persistedIds.length > 0) {
-          reorderQuestionsInDb(persistedIds).catch((err) =>
+          reorderQuestionsInDb(quizId, persistedIds).catch((err) =>
             console.error("Failed to reorder after duplicate:", err),
           );
         }
@@ -595,7 +611,7 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
       if (quizId) {
         const persistedIds = remaining.map((q) => q.id).filter((id): id is string => Boolean(id));
         if (persistedIds.length > 0) {
-          reorderQuestionsInDb(persistedIds).catch((err) =>
+          reorderQuestionsInDb(quizId, persistedIds).catch((err) =>
             console.error("Failed to update order_index after delete:", err),
           );
         }
@@ -636,7 +652,7 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
         const persistedIds = indexed.map((q) => q.id).filter((id): id is string => Boolean(id));
         if (persistedIds.length > 0) {
           try {
-            await reorderQuestionsInDb(persistedIds);
+            await reorderQuestionsInDb(quizId, persistedIds);
           } catch (err) {
             toast.error(err instanceof Error ? err.message : t("quiz.errorReorderingQuestions"));
           }
@@ -881,28 +897,60 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
           }
         }
 
-        const persistedQuestions: EditorQuestion[] = [];
-        for (let idx = 0; idx < questionsRef.current.length; idx += 1) {
-          const q = questionsRef.current[idx];
+        const insertItems: Array<{ idx: number; key: string; question: EditorQuestion }> = [];
+        const updateItems: Array<{ idx: number; key: string; question: EditorQuestion }> = [];
+        const updatedIndices = new Set<number>();
+
+        questionsRef.current.forEach((q, idx) => {
           const key = getQuestionKey(q, idx);
           if (!q.id) {
-            const inserted = await insertQuestionInDb(
-              quizId,
-              q,
-              idx,
-              metadataRef.current.is_survey,
-            );
-            persistedQuestions.push(inserted);
-            dirtyQuestionKeysRef.current.delete(key);
+            insertItems.push({ idx, key, question: q });
           } else if (dirtyQuestionKeysRef.current.has(key) || q.order_index !== idx) {
-            await updateQuestionInDb(q.id, q, idx, metadataRef.current.is_survey);
-            persistedQuestions.push({ ...q, order_index: idx });
-            dirtyQuestionKeysRef.current.delete(key);
-          } else {
-            persistedQuestions.push(q);
+            updateItems.push({ idx, key, question: q });
+            updatedIndices.add(idx);
           }
-        }
+        });
 
+        const [insertedBatch] = await Promise.all([
+          insertItems.length > 0
+            ? insertQuestionsBatchInDb(
+                quizId,
+                insertItems.map((item) => item.question),
+                0,
+                metadataRef.current.is_survey,
+                insertItems.map((item) => item.idx),
+              )
+            : Promise.resolve([] as EditorQuestion[]),
+          Promise.all(
+            updateItems.map(async (item) => {
+              await updateQuestionInDb(
+                item.question.id!,
+                item.question,
+                item.idx,
+                metadataRef.current.is_survey,
+              );
+              dirtyQuestionKeysRef.current.delete(item.key);
+            }),
+          ),
+        ]);
+
+        const insertedByIdx = new Map<number, EditorQuestion>();
+        insertItems.forEach((item, i) => {
+          const inserted = insertedBatch[i];
+          if (inserted) {
+            insertedByIdx.set(item.idx, inserted);
+            dirtyQuestionKeysRef.current.delete(item.key);
+          }
+        });
+
+        const persistedQuestions: EditorQuestion[] = questionsRef.current.map((q, idx) => {
+          const inserted = insertedByIdx.get(idx);
+          if (inserted) return inserted;
+          if (updatedIndices.has(idx)) return { ...q, order_index: idx };
+          return q;
+        });
+
+        questionsRef.current = persistedQuestions;
         setQuestions(persistedQuestions);
         dirtyMetadataRef.current = false;
         dirtyQuestionKeysRef.current.clear();

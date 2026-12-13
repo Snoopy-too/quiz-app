@@ -56,33 +56,62 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
     }
   }, [assignmentId]);
 
-  // Deadline countdown timer
+  // Deadline countdown timer (30s ticks when >2 min remain, 1s ticks in final 2 min, paused when hidden)
   useEffect(() => {
     if (loading || !assignment?.deadline || showResults || submitting) return;
 
+    const deadlineMs = new Date(assignment.deadline).getTime();
+    if (!Number.isFinite(deadlineMs)) return;
+
     let timerId = null;
-    const updateRemaining = () => {
-      const now = new Date();
-      const deadline = new Date(assignment.deadline);
-      const diff = deadline - now;
+    let cancelled = false;
+    const TWO_MINUTES_MS = 2 * 60 * 1000;
+    const COARSE_TICK_MS = 30 * 1000;
+    const FINE_TICK_MS = 1000;
+
+    const scheduleNext = (diff) => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const delay =
+        diff > TWO_MINUTES_MS
+          ? Math.min(COARSE_TICK_MS, Math.max(FINE_TICK_MS, diff - TWO_MINUTES_MS))
+          : FINE_TICK_MS;
+      timerId = setTimeout(tick, delay);
+    };
+
+    const tick = () => {
+      if (cancelled) return;
+      const diff = deadlineMs - Date.now();
 
       if (diff <= 0) {
         setDeadlineRemaining(0);
-        if (timerId) {
-          clearInterval(timerId);
-          timerId = null;
-        }
         // Auto-submit using ref so latest answers/questions/startTime are used
         submitQuizRef.current?.();
-      } else {
-        setDeadlineRemaining(diff);
+        return;
+      }
+
+      setDeadlineRemaining(diff);
+      scheduleNext(diff);
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled) return;
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (!document.hidden) {
+        tick();
       }
     };
 
-    updateRemaining();
-    timerId = setInterval(updateRemaining, 1000);
+    tick();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
-      if (timerId) clearInterval(timerId);
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [loading, assignment?.deadline, showResults, submitting]);
 

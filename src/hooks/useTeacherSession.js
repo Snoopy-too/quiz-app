@@ -67,9 +67,13 @@ export default function useTeacherSession(sessionId) {
   const questionTimeRemainingRef = useRef(0);
   const showQuestionResultsRef = useRef(null);
   const loadingResultsRef = useRef(false);
+  // Realtime subscription status & answer-burst deduplication tracking
+  const realtimeStatusRef = useRef(null);
+  const serverUpdatedParticipantsRef = useRef(new Set());
+  const appliedAnswerScoreIdsRef = useRef(new Set());
   // Debounce timers for realtime event handlers
   const loadParticipantsTimerRef = useRef(null);
-  const loadLiveAnswersTimerRef = useRef(null);
+  const pollTimerRef = useRef(null);
   // Quiz-flow timers that must be cleared on unmount so stale callbacks
   // don't write to Supabase after the teacher navigates away.
   const autoAdvanceTimerRef = useRef(null);
@@ -78,64 +82,118 @@ export default function useTeacherSession(sessionId) {
   const thinkingTimerRef = useRef(null);
 
   useEffect(() => {
-    if (sessionId) {
-      loadSession();
-      const cleanup = setupRealtimeSubscriptions();
+    if (!sessionId) return;
 
-      // Fallback polling for participant and answer updates + session state healing
-      const pollInterval = setInterval(async () => {
-        // Use ref to get latest session state (avoids stale closure)
-        const currentSession = sessionRef.current;
-        if (currentSession?.status === 'waiting' || currentSession?.status === 'question_active' || currentSession?.status === 'showing_results') {
-          loadParticipants(currentSession);
+    let isMounted = true;
+    realtimeStatusRef.current = null;
+    loadSession();
+
+    const runFallbackSync = async () => {
+      if (!isMounted) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+
+      const currentSession = sessionRef.current;
+      if (!currentSession || currentSession.status === "completed" || currentSession.status === "cancelled") {
+        return;
+      }
+
+      if (
+        currentSession.status === "waiting" ||
+        currentSession.status === "question_active" ||
+        currentSession.status === "showing_results"
+      ) {
+        loadParticipants(currentSession);
+      }
+
+      const activeQuestion = currentQuestionRef.current;
+      if (currentSession.status === "question_active" && activeQuestion) {
+        loadLiveAnswers(activeQuestion.id);
+      }
+
+      // Defense-in-depth: heal local session state from DB if it diverges.
+      try {
+        const { data } = await supabase
+          .from("quiz_sessions")
+          .select("current_question_index, status")
+          .eq("id", sessionId)
+          .single();
+        if (
+          isMounted &&
+          data &&
+          (data.current_question_index !== currentSession.current_question_index ||
+            data.status !== currentSession.status)
+        ) {
+          console.warn("[TeacherControl] Healing local state from DB", {
+            local: { cqi: currentSession.current_question_index, status: currentSession.status },
+            db: data,
+          });
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  current_question_index: data.current_question_index,
+                  status: data.status,
+                }
+              : prev
+          );
         }
+      } catch (err) {
+        console.warn("[TeacherControl] Session heal poll failed:", err.message);
+      }
+    };
 
-        // Poll for live answers while question is active
-        const activeQuestion = currentQuestionRef.current;
-        if (currentSession?.status === 'question_active' && activeQuestion) {
-          loadLiveAnswers(activeQuestion.id);
-        }
+    const scheduleFallbackPoll = (delayOverride = null) => {
+      clearTimeout(pollTimerRef.current);
+      if (!isMounted) return;
+      const delay =
+        delayOverride ?? (realtimeStatusRef.current === "SUBSCRIBED" ? 30000 : 5000);
+      pollTimerRef.current = setTimeout(async () => {
+        if (!isMounted) return;
+        await runFallbackSync();
+        scheduleFallbackPoll();
+      }, delay);
+    };
 
-        // Defense-in-depth: heal local session state from DB if it diverges.
-        // This ensures that even if a stale closure or other bug corrupts local
-        // state, the teacher re-syncs within a few seconds.
-        if (currentSession && currentSession.status !== 'completed' && currentSession.status !== 'cancelled') {
-          try {
-            const { data } = await supabase
-              .from('quiz_sessions')
-              .select('current_question_index, status')
-              .eq('id', sessionId)
-              .single();
-            if (data && (data.current_question_index !== currentSession.current_question_index || data.status !== currentSession.status)) {
-              console.warn('[TeacherControl] Healing local state from DB', {
-                local: { cqi: currentSession.current_question_index, status: currentSession.status },
-                db: data,
-              });
-              setSession(prev => prev ? { ...prev, current_question_index: data.current_question_index, status: data.status } : prev);
-            }
-          } catch (err) {
-            console.warn('[TeacherControl] Session heal poll failed:', err.message);
-          }
-        }
-      }, 5000);
+    const cleanup = setupRealtimeSubscriptions((status) => {
+      if (!isMounted) return;
+      if (status === "SUBSCRIBED") {
+        scheduleFallbackPoll(30000);
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+        scheduleFallbackPoll(5000);
+      }
+    });
 
-      return () => {
-        cleanup();
-        clearInterval(pollInterval);
-        clearTimeout(loadParticipantsTimerRef.current);
-        clearTimeout(loadLiveAnswersTimerRef.current);
-        clearTimeout(autoAdvanceTimerRef.current);
-        clearTimeout(earlyAdvanceTimerRef.current);
-        clearTimeout(startQuizTimerRef.current);
-        clearTimeout(thinkingTimerRef.current);
-      };
-    }
+    scheduleFallbackPoll(5000);
+
+    const handleVisibilityChange = () => {
+      if (!isMounted || document.hidden) return;
+      if (realtimeStatusRef.current !== "SUBSCRIBED") {
+        runFallbackSync();
+        scheduleFallbackPoll(5000);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      isMounted = false;
+      realtimeStatusRef.current = null;
+      cleanup();
+      clearTimeout(pollTimerRef.current);
+      clearTimeout(loadParticipantsTimerRef.current);
+      clearTimeout(autoAdvanceTimerRef.current);
+      clearTimeout(earlyAdvanceTimerRef.current);
+      clearTimeout(startQuizTimerRef.current);
+      clearTimeout(thinkingTimerRef.current);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [sessionId]);
 
-  // Keep ref in sync with currentQuestion state
+  // Keep ref in sync with currentQuestion state and reset per-question score dedup sets
   useEffect(() => {
     currentQuestionRef.current = currentQuestion;
-  }, [currentQuestion]);
+    serverUpdatedParticipantsRef.current.clear();
+    appliedAnswerScoreIdsRef.current.clear();
+  }, [currentQuestion?.id]);
 
   // Keep sessionRef in sync with session state
   useEffect(() => {
@@ -198,90 +256,116 @@ export default function useTeacherSession(sessionId) {
   };
 
   // Master Bomb Timer countdown effect for Defuse Mode
+  const isBombTimerActive =
+    session?.mode === "defuse" &&
+    session?.status === "question_active" &&
+    !isThinkingTime &&
+    !allStudentsAnswered &&
+    showAnswers &&
+    bombTimeRemaining > 0 &&
+    !bombExploded;
+
+  useEffect(() => {
+    if (!isBombTimerActive) return;
+
+    const timer = setInterval(() => {
+      setBombTimeRemaining((prev) => {
+        const next = Math.max(0, prev - 1);
+        bombTimeRemainingRef.current = next;
+        return next;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isBombTimerActive]);
+
   useEffect(() => {
     if (
       session?.mode === "defuse" &&
       session?.status === "question_active" &&
       !isThinkingTime &&
-      !allStudentsAnswered &&
       showAnswers &&
-      bombTimeRemaining > 0 &&
-      !bombExploded
+      !allStudentsAnswered &&
+      !bombExploded &&
+      bombTotalTime > 0 &&
+      bombTimeRemaining === 0
     ) {
-      const timer = setInterval(() => {
-        setBombTimeRemaining((prev) => {
-          const next = prev - 1;
-          bombTimeRemainingRef.current = next;
-          if (next <= 0) {
-            clearInterval(timer);
-            handleBombDetonation();
-            return 0;
-          }
-          return next;
-        });
-      }, 1000);
-
-      return () => clearInterval(timer);
+      handleBombDetonation();
     }
   }, [
     session?.mode,
     session?.status,
     isThinkingTime,
-    allStudentsAnswered,
     showAnswers,
-    bombTimeRemaining,
+    allStudentsAnswered,
     bombExploded,
+    bombTotalTime,
+    bombTimeRemaining,
   ]);
 
   // Countdown timer effect for quiz start
+  const isStartCountdownActive =
+    session?.status === "active" && !currentQuestion && countdownValue > 0;
+
   useEffect(() => {
-    if (session?.status === "active" && !currentQuestion && countdownValue > 0) {
-      const timer = setTimeout(() => setCountdownValue(countdownValue - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [session?.status, currentQuestion, countdownValue]);
+    if (!isStartCountdownActive) return;
+
+    const timer = setInterval(() => {
+      setCountdownValue((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isStartCountdownActive]);
 
   // Thinking time countdown effect (Team & Defuse modes: ticks 5s -> 0s before reveal countdown)
+  const isThinkingTimerActive =
+    session?.status === "question_active" && isThinkingTime && questionTimeRemaining > 0;
+
   useEffect(() => {
-    if (session?.status === "question_active" && isThinkingTime && questionTimeRemaining > 0) {
-      const timer = setTimeout(() => {
-        setQuestionTimeRemaining((prev) => Math.max(0, prev - 1));
-      }, 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [session?.status, isThinkingTime, questionTimeRemaining]);
+    if (!isThinkingTimerActive) return;
+
+    const timer = setInterval(() => {
+      setQuestionTimeRemaining((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isThinkingTimerActive]);
 
   // Question timer countdown effect - only starts after answers are revealed
-  useEffect(() => {
-    if (session?.status === "question_active" && questionTimeRemaining > 0 && !allStudentsAnswered && showAnswers) {
-      const timer = setInterval(() => {
-        setQuestionTimeRemaining((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+  const isQuestionTimerActive =
+    session?.status === "question_active" &&
+    !isThinkingTime &&
+    questionTimeRemaining > 0 &&
+    !allStudentsAnswered &&
+    showAnswers;
 
-      return () => clearInterval(timer);
-    }
-  }, [session?.status, questionTimeRemaining, allStudentsAnswered, showAnswers]);
+  useEffect(() => {
+    if (!isQuestionTimerActive) return;
+
+    const timer = setInterval(() => {
+      setQuestionTimeRemaining((prev) => Math.max(0, prev - 1));
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isQuestionTimerActive]);
 
   // Answer reveal countdown effect - show answers after 4 seconds (waits for thinking time to finish)
+  const isRevealCountdownActive =
+    session?.status === "question_active" &&
+    Boolean(currentQuestion) &&
+    !isThinkingTime &&
+    !showAnswers &&
+    answerRevealCountdown > 0;
+
+  useEffect(() => {
+    if (!isRevealCountdownActive) return;
+
+    const timer = setInterval(() => {
+      setAnswerRevealCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isRevealCountdownActive]);
+
   useEffect(() => {
     if (
-      session?.status === "question_active" &&
-      currentQuestion &&
-      !isThinkingTime &&
-      !showAnswers &&
-      answerRevealCountdown > 0
-    ) {
-      const timer = setTimeout(() => {
-        setAnswerRevealCountdown(answerRevealCountdown - 1);
-      }, 1000);
-      return () => clearTimeout(timer);
-    } else if (
       session?.status === "question_active" &&
       !isThinkingTime &&
       answerRevealCountdown === 0 &&
@@ -289,7 +373,7 @@ export default function useTeacherSession(sessionId) {
     ) {
       setShowAnswers(true);
     }
-  }, [session?.status, currentQuestion, isThinkingTime, answerRevealCountdown, showAnswers]);
+  }, [session?.status, isThinkingTime, answerRevealCountdown, showAnswers]);
 
   // Check if all students have answered
   useEffect(() => {
@@ -353,45 +437,26 @@ export default function useTeacherSession(sessionId) {
       setSession(session);
       sessionRef.current = session;
 
-      // Load quiz - avoid .single() to prevent 406 errors
-      const { data: quizResults, error: quizError } = await supabase
-        .from("quizzes")
-        .select("*")
-        .eq("id", session.quiz_id);
+      // Parallelize independent post-session queries: quiz metadata, questions, and participants
+      const [quizRes, questionsRes, loadedParticipants] = await Promise.all([
+        supabase.from("quizzes").select("*").eq("id", session.quiz_id),
+        supabase
+          .from("questions")
+          .select("*")
+          .eq("quiz_id", session.quiz_id)
+          .order("order_index", { ascending: true }),
+        loadParticipants(session),
+      ]);
 
-      if (quizError) throw quizError;
-
-      // Get first result from array
-      const quizData = quizResults && quizResults.length > 0 ? quizResults[0] : null;
+      if (quizRes.error) throw quizRes.error;
+      const quizData = quizRes.data && quizRes.data.length > 0 ? quizRes.data[0] : null;
       if (!quizData) {
         throw new Error(t('errors.quizNotFound'));
       }
-
       setQuiz(quizData);
 
-      if (quizData.theme_id) {
-        const { data: themeResults, error: themeError } = await supabase
-          .from("themes")
-          .select("*")
-          .eq("id", quizData.theme_id);
-
-        if (!themeError && themeResults && themeResults.length > 0) {
-          setTheme(themeResults[0]);
-        } else {
-          setTheme(null);
-        }
-      } else {
-        setTheme(null);
-      }
-
-      // Load questions
-      const { data: questionsData, error: questionsError } = await supabase
-        .from("questions")
-        .select("*")
-        .eq("quiz_id", session.quiz_id)
-        .order("order_index", { ascending: true });
-
-      if (questionsError) throw questionsError;
+      if (questionsRes.error) throw questionsRes.error;
+      const questionsData = questionsRes.data;
       setQuestions(questionsData);
       questionsRef.current = questionsData;
 
@@ -425,9 +490,6 @@ export default function useTeacherSession(sessionId) {
         if (session.bomb_exploded) setBombExploded(session.bomb_exploded);
       }
 
-      // Load participants - pass session directly since state update may not have completed
-      const loadedParticipants = await loadParticipants(session);
-
       // Restore screen state when refreshing / reloading mid-session
       let modeAlreadySelected = false;
       try {
@@ -436,6 +498,7 @@ export default function useTeacherSession(sessionId) {
         // Ignore storage read errors
       }
 
+      let activeQ = null;
       if (session.status === "waiting") {
         if (
           modeAlreadySelected ||
@@ -453,35 +516,50 @@ export default function useTeacherSession(sessionId) {
 
         if (session.status === "question_active" || session.status === "showing_results") {
           const idx = session.current_question_index ?? 0;
-          const activeQ = orderedQuestions[idx] || null;
+          activeQ = orderedQuestions[idx] || null;
           setCurrentQuestion(activeQ);
           currentQuestionRef.current = activeQ;
+        }
+      }
 
-          if (session.status === "question_active" && activeQ) {
-            setShowResults(false);
-            setIsThinkingTime(false);
-            setShowAnswers(true);
-            setAnswerRevealCountdown(0);
-            const restoredTimeLimit = activeQ.time_limit || 30;
-            setQuestionTimeRemaining(restoredTimeLimit);
-            await loadLiveAnswers(activeQ.id);
+      // Parallelize remaining independent queries: theme + active question answers/results
+      const themePromise = quizData.theme_id
+        ? supabase.from("themes").select("*").eq("id", quizData.theme_id)
+        : Promise.resolve({ data: null, error: null });
 
-            if (session.mode !== "defuse") {
-              clearTimeout(autoAdvanceTimerRef.current);
-              autoAdvanceTimerRef.current = setTimeout(() => {
-                showQuestionResultsRef.current?.(idx);
-              }, restoredTimeLimit * 1000);
-            }
-          } else if (session.status === "showing_results" && activeQ) {
-            const { data: answers } = await supabase
-              .from("quiz_answers")
-              .select("*, session_participants(users(name))")
-              .eq("session_id", sessionId)
-              .eq("question_id", activeQ.id);
+      let answersPromise = Promise.resolve(null);
+      if (session.status === "question_active" && activeQ) {
+        setShowResults(false);
+        setIsThinkingTime(false);
+        setShowAnswers(true);
+        setAnswerRevealCountdown(0);
+        const restoredTimeLimit = activeQ.time_limit || 30;
+        setQuestionTimeRemaining(restoredTimeLimit);
+        answersPromise = loadLiveAnswers(activeQ.id);
+
+        if (session.mode !== "defuse") {
+          clearTimeout(autoAdvanceTimerRef.current);
+          autoAdvanceTimerRef.current = setTimeout(() => {
+            showQuestionResultsRef.current?.(session.current_question_index ?? 0);
+          }, restoredTimeLimit * 1000);
+        }
+      } else if (session.status === "showing_results" && activeQ) {
+        answersPromise = supabase
+          .from("quiz_answers")
+          .select("*, session_participants(users(name))")
+          .eq("session_id", sessionId)
+          .eq("question_id", activeQ.id)
+          .then(({ data: answers }) => {
             setQuestionResults(answers || []);
             setShowResults(true);
-          }
-        }
+          });
+      }
+
+      const [themeRes] = await Promise.all([themePromise, answersPromise]);
+      if (!themeRes.error && themeRes.data && themeRes.data.length > 0) {
+        setTheme(themeRes.data[0]);
+      } else {
+        setTheme(null);
       }
 
       setLoading(false);
@@ -490,6 +568,66 @@ export default function useTeacherSession(sessionId) {
       setLoading(false);
     }
   };
+
+  const buildGroupedTeams = (participantsList, currentSession) => {
+    const teamMap = {};
+
+    for (const p of participantsList || []) {
+      if (p.is_team_entry === true && p.team_id) {
+        const teamName = p.teams?.name || p.teams?.team_name || "Unknown Team";
+        const teamKey = p.team_id || teamName;
+        if (!teamMap[teamKey]) {
+          teamMap[teamKey] = { name: teamName, members: [] };
+        }
+        teamMap[teamKey].members.push(p);
+      }
+    }
+
+    const scoringMode = currentSession?.team_scoring_mode || "combined";
+
+    return Object.values(teamMap).map(({ name, members }) => {
+      const isSharedDeviceTeam = members.some((m) => m.teams?.is_shared_device === true);
+      const rosterMembers = members.find(
+        (m) => Array.isArray(m.teamMembers) && m.teamMembers.length > 0
+      )?.teamMembers;
+      const rosterNames = rosterMembers
+        ? rosterMembers.map((tm) => tm.users?.name || "Student")
+        : members.map((m) => m.users?.name || m.player_name || "Student");
+
+      const memberCount =
+        isSharedDeviceTeam && rosterMembers
+          ? Math.max(members.length, rosterMembers.length)
+          : members.length;
+
+      // Shared device teams replicate the single team score to every teammate row at endQuiz();
+      // take the team's score once instead of multiplying by member count.
+      const totalScore = isSharedDeviceTeam
+        ? Math.max(0, ...members.map((m) => m.score || 0))
+        : members.reduce((sum, m) => sum + (m.score || 0), 0);
+
+      const displayScore = isSharedDeviceTeam
+        ? totalScore
+        : scoringMode === "average" && memberCount > 0
+          ? Math.round(totalScore / memberCount)
+          : totalScore;
+
+      return {
+        name,
+        members,
+        rosterNames,
+        score: displayScore,
+        totalScore,      // raw combined score (useful for debugging / reports)
+        memberCount,     // so UI can show "(3 members)" context
+        scoringMode,     // so components know which label to use
+      };
+    });
+  };
+
+  useEffect(() => {
+    if (session?.mode === "team") {
+      setTeams(buildGroupedTeams(participants, session));
+    }
+  }, [participants, session?.mode, session?.team_scoring_mode]);
 
   const loadParticipants = async (sessionObj = null) => {
     // Guard against React click events being passed directly via onClick={loadParticipants}
@@ -551,28 +689,49 @@ export default function useTeacherSession(sessionId) {
 
     console.log('[TeacherControl] Loaded participants:', data?.length || 0);
 
-    // Batch-fetch all team members in a single query instead of N+1
+    // Batch-fetch all team members (and any missing team metadata) instead of N+1
     const teamEntries = (data || []).filter(p => p.is_team_entry === true && p.team_id);
     let teamMembersMap = {};
+    let fallbackTeamsMap = {};
 
     if (teamEntries.length > 0) {
       const teamIds = [...new Set(teamEntries.map(p => p.team_id))];
-      const { data: allMembers } = await supabase
-        .from("team_members")
-        .select("team_id, student_id, users(name)")
-        .in("team_id", teamIds);
+      const missingTeamIds = [...new Set(teamEntries.filter(p => !p.teams).map(p => p.team_id))];
 
-      if (allMembers) {
-        for (const m of allMembers) {
+      const [membersRes, missingTeamsRes] = await Promise.all([
+        supabase
+          .from("team_members")
+          .select("team_id, student_id, users(name)")
+          .in("team_id", teamIds),
+        missingTeamIds.length > 0
+          ? supabase
+              .from("teams")
+              .select("id, name, team_name, is_shared_device")
+              .in("id", missingTeamIds)
+          : Promise.resolve({ data: null }),
+      ]);
+
+      if (membersRes.data) {
+        for (const m of membersRes.data) {
           if (!teamMembersMap[m.team_id]) teamMembersMap[m.team_id] = [];
           teamMembersMap[m.team_id].push(m);
+        }
+      }
+
+      if (missingTeamsRes.data) {
+        for (const tm of missingTeamsRes.data) {
+          fallbackTeamsMap[tm.id] = tm;
         }
       }
     }
 
     const participantsWithTeams = (data || []).map(p => {
-      if (p.is_team_entry === true && p.team_id && teamMembersMap[p.team_id]) {
-        return { ...p, teamMembers: teamMembersMap[p.team_id] };
+      if (p.is_team_entry === true && p.team_id) {
+        return {
+          ...p,
+          teams: p.teams || fallbackTeamsMap[p.team_id] || null,
+          ...(teamMembersMap[p.team_id] ? { teamMembers: teamMembersMap[p.team_id] } : {}),
+        };
       }
       return p;
     });
@@ -582,78 +741,7 @@ export default function useTeacherSession(sessionId) {
 
     // Group by teams if in team mode
     if (currentSession?.mode === "team") {
-      const teamMap = {};
-
-      for (const p of (participantsWithTeams || [])) {
-        // Only include team entries
-        if (p.is_team_entry === true && p.team_id) {
-          let teamName = "Unknown Team";
-
-          // Try to get team name from joined data
-          if (p.teams) {
-            teamName = p.teams.name || p.teams.team_name || teamName;
-          } else {
-            // Fallback: fetch team name directly if JOIN failed
-            try {
-              const { data: teamData } = await supabase
-                .from('teams')
-                .select('name, team_name')
-                .eq('id', p.team_id)
-                .single();
-              if (teamData) {
-                teamName = teamData.name || teamData.team_name || teamName;
-              }
-            } catch (err) {
-              console.error('[TeacherControl] Error fetching team name:', err);
-            }
-          }
-
-          const teamKey = p.team_id || teamName;
-          if (!teamMap[teamKey]) {
-            teamMap[teamKey] = { name: teamName, members: [] };
-          }
-          teamMap[teamKey].members.push(p);
-        }
-      }
-
-      // Determine scoring mode from session state (ref for freshest value)
-      const scoringMode = currentSession?.team_scoring_mode || 'combined';
-
-      const groupedTeams = Object.values(teamMap).map(({ name, members }) => {
-        const isSharedDeviceTeam = members.some((m) => m.teams?.is_shared_device === true);
-        const rosterMembers = members.find((m) => Array.isArray(m.teamMembers) && m.teamMembers.length > 0)?.teamMembers;
-        const rosterNames = rosterMembers
-          ? rosterMembers.map((tm) => tm.users?.name || "Student")
-          : members.map((m) => m.users?.name || m.player_name || "Student");
-
-        const memberCount = isSharedDeviceTeam && rosterMembers
-          ? Math.max(members.length, rosterMembers.length)
-          : members.length;
-
-        // Shared device teams replicate the single team score to every teammate row at endQuiz();
-        // take the team's score once instead of multiplying by member count.
-        const totalScore = isSharedDeviceTeam
-          ? Math.max(0, ...members.map((m) => m.score || 0))
-          : members.reduce((sum, m) => sum + (m.score || 0), 0);
-
-        const displayScore = isSharedDeviceTeam
-          ? totalScore
-          : scoringMode === 'average' && memberCount > 0
-            ? Math.round(totalScore / memberCount)
-            : totalScore;
-
-        return {
-          name,
-          members,
-          rosterNames,
-          score: displayScore,
-          totalScore,      // raw combined score (useful for debugging / reports)
-          memberCount,     // so UI can show "(3 members)" context
-          scoringMode,     // so components know which label to use
-        };
-      });
-
-      setTeams(groupedTeams);
+      setTeams(buildGroupedTeams(participantsWithTeams, currentSession));
     }
 
     return participantsWithTeams;
@@ -675,11 +763,9 @@ export default function useTeacherSession(sessionId) {
     }
   };
 
-  const setupRealtimeSubscriptions = () => {
-
-    // Subscribe to new participants
-    const participantChannel = supabase
-      .channel(`session-${sessionId}-participants`)
+  const setupRealtimeSubscriptions = (onStatusChange) => {
+    const channel = supabase
+      .channel(`teacher-session-${sessionId}`)
       .on(
         "postgres_changes",
         {
@@ -690,19 +776,43 @@ export default function useTeacherSession(sessionId) {
         },
         (payload) => {
           console.log('[TeacherControl] Participant change:', payload.eventType);
+
+          if (payload.eventType === "UPDATE" && payload.new) {
+            const updatedRow = payload.new;
+            const existing = participantsRef.current.find((p) => p.id === updatedRow.id);
+            if (
+              existing &&
+              existing.team_id === updatedRow.team_id &&
+              existing.is_team_entry === updatedRow.is_team_entry
+            ) {
+              serverUpdatedParticipantsRef.current.add(updatedRow.id);
+              setParticipants((prev) => {
+                const next = prev
+                  .map((p) => (p.id === updatedRow.id ? { ...p, ...updatedRow } : p))
+                  .sort((a, b) => (b.score || 0) - (a.score || 0));
+                participantsRef.current = next;
+                return next;
+              });
+              return;
+            }
+          }
+
+          if (payload.eventType === "DELETE" && payload.old?.id) {
+            const deletedId = payload.old.id;
+            if (participantsRef.current.some((p) => p.id === deletedId)) {
+              setParticipants((prev) => {
+                const next = prev.filter((p) => p.id !== deletedId);
+                participantsRef.current = next;
+                return next;
+              });
+              return;
+            }
+          }
+
           clearTimeout(loadParticipantsTimerRef.current);
           loadParticipantsTimerRef.current = setTimeout(() => loadParticipants(), 500);
         }
       )
-      .subscribe((status) => {
-        if (status === 'CHANNEL_ERROR') {
-          console.error('[TeacherControl] Error subscribing to participant channel');
-        }
-      });
-
-    // Subscribe to answer submissions
-    const answerChannel = supabase
-      .channel(`session-${sessionId}-answers`)
       .on(
         "postgres_changes",
         {
@@ -712,26 +822,59 @@ export default function useTeacherSession(sessionId) {
           filter: `session_id=eq.${sessionId}`,
         },
         (payload) => {
-          console.log('[TeacherControl] New answer for question:', payload.new.question_id);
-          clearTimeout(loadParticipantsTimerRef.current);
-          loadParticipantsTimerRef.current = setTimeout(() => loadParticipants(), 500);
+          const newAnswer = payload.new;
+          if (!newAnswer) return;
+
+          console.log('[TeacherControl] New answer for question:', newAnswer.question_id);
+
           const activeQuestion = currentQuestionRef.current;
-          if (activeQuestion && payload.new.question_id === activeQuestion.id) {
-            clearTimeout(loadLiveAnswersTimerRef.current);
-            loadLiveAnswersTimerRef.current = setTimeout(() => loadLiveAnswers(activeQuestion.id), 300);
+          if (activeQuestion && newAnswer.question_id === activeQuestion.id) {
+            setLiveAnswers((prev) => {
+              const duplicate = prev.some(
+                (a) =>
+                  (newAnswer.id && a.id === newAnswer.id) ||
+                  (a.participant_id === newAnswer.participant_id &&
+                    a.question_id === newAnswer.question_id)
+              );
+              if (duplicate) return prev;
+              return [...prev, newAnswer];
+            });
+          }
+
+          // Merge participant score optimistically if participant is known;
+          // otherwise debounce a participant sync for late joiners.
+          const matchingParticipant = participantsRef.current.find(
+            (p) => p.id === newAnswer.participant_id
+          );
+
+          if (!matchingParticipant) {
+            clearTimeout(loadParticipantsTimerRef.current);
+            loadParticipantsTimerRef.current = setTimeout(() => loadParticipants(), 500);
+          } else {
+            const dedupKey =
+              newAnswer.id || `${newAnswer.participant_id}:${newAnswer.question_id}`;
+            const pointsEarned = Number(newAnswer.points_earned || 0);
+            if (
+              pointsEarned > 0 &&
+              !serverUpdatedParticipantsRef.current.has(newAnswer.participant_id) &&
+              !appliedAnswerScoreIdsRef.current.has(dedupKey)
+            ) {
+              appliedAnswerScoreIdsRef.current.add(dedupKey);
+              setParticipants((prev) => {
+                const next = prev
+                  .map((p) =>
+                    p.id === newAnswer.participant_id
+                      ? { ...p, score: (p.score || 0) + pointsEarned }
+                      : p
+                  )
+                  .sort((a, b) => (b.score || 0) - (a.score || 0));
+                participantsRef.current = next;
+                return next;
+              });
+            }
           }
         }
       )
-      .subscribe((status) => {
-        if (status === 'CHANNEL_ERROR') {
-          console.error('[TeacherControl] Error subscribing to answer channel');
-        }
-      });
-
-    // Subscribe to quiz_sessions updates — defense-in-depth to heal local state
-    // if it diverges from DB (mirrors the student-side pattern in StudentQuiz.jsx).
-    const sessionChannel = supabase
-      .channel(`session-${sessionId}-state`)
       .on(
         "postgres_changes",
         {
@@ -767,15 +910,16 @@ export default function useTeacherSession(sessionId) {
         }
       )
       .subscribe((status) => {
+        realtimeStatusRef.current = status;
+        onStatusChange?.(status);
         if (status === 'CHANNEL_ERROR') {
-          console.error('[TeacherControl] Error subscribing to session state channel');
+          console.error('[TeacherControl] Error subscribing to session realtime channel');
         }
       });
 
     return () => {
-      participantChannel.unsubscribe();
-      answerChannel.unsubscribe();
-      sessionChannel.unsubscribe();
+      realtimeStatusRef.current = null;
+      supabase.removeChannel(channel);
     };
   };
 
@@ -1263,41 +1407,53 @@ export default function useTeacherSession(sessionId) {
           if (fetchError) {
             console.warn('[TeacherControl] Error fetching team participants:', fetchError);
           } else if (teamParticipants) {
-            // Process shared device teams
-            for (const participant of teamParticipants) {
-              if (participant.teams?.is_shared_device) {
-                console.log('[TeacherControl] Processing shared device team:', participant.team_id);
+            const sharedParticipants = teamParticipants.filter(
+              (p) => p.teams?.is_shared_device && p.team_id
+            );
 
-                // Get all team members who aren't the captain (the one who played)
-                const { data: teamMembers, error: membersError } = await supabase
-                  .from("team_members")
-                  .select("student_id")
-                  .eq("team_id", participant.team_id)
-                  .neq("student_id", participant.user_id);
+            if (sharedParticipants.length > 0) {
+              const sharedTeamIds = [...new Set(sharedParticipants.map((p) => p.team_id))];
+              const { data: allTeamMembers, error: membersError } = await supabase
+                .from("team_members")
+                .select("team_id, student_id")
+                .in("team_id", sharedTeamIds);
 
-                if (membersError) {
-                  console.warn('[TeacherControl] Error fetching team members:', membersError);
-                  continue;
+              if (membersError) {
+                console.warn('[TeacherControl] Error fetching team members:', membersError);
+              } else if (allTeamMembers && allTeamMembers.length > 0) {
+                const membersByTeam = new Map();
+                for (const member of allTeamMembers) {
+                  if (!membersByTeam.has(member.team_id)) {
+                    membersByTeam.set(member.team_id, []);
+                  }
+                  membersByTeam.get(member.team_id).push(member.student_id);
                 }
 
-                // Create participant records for each team member with the same score
-                for (const member of teamMembers || []) {
-                  console.log('[TeacherControl] Attributing score to team member:', member.student_id);
-
-                  const { error: upsertError } = await supabase
-                    .from("session_participants")
-                    .upsert({
+                const upsertRowsByUserId = new Map();
+                for (const participant of sharedParticipants) {
+                  const memberIds = membersByTeam.get(participant.team_id) || [];
+                  for (const studentId of memberIds) {
+                    if (studentId === participant.user_id) continue;
+                    upsertRowsByUserId.set(studentId, {
                       session_id: sessionId,
-                      user_id: member.student_id,
+                      user_id: studentId,
                       team_id: participant.team_id,
                       is_team_entry: true,
-                      score: participant.score
-                    }, {
+                      score: participant.score,
+                    });
+                  }
+                }
+
+                const upsertRows = Array.from(upsertRowsByUserId.values());
+                if (upsertRows.length > 0) {
+                  const { error: upsertError } = await supabase
+                    .from("session_participants")
+                    .upsert(upsertRows, {
                       onConflict: 'session_id,user_id'
                     });
 
                   if (upsertError) {
-                    console.warn('[TeacherControl] Error attributing score to member:', upsertError);
+                    console.warn('[TeacherControl] Error attributing scores to team members:', upsertError);
                   }
                 }
               }

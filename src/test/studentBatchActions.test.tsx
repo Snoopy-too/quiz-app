@@ -130,6 +130,7 @@ vi.mock("../supabaseClient", () => ({
       };
       return ch;
     }),
+    removeChannel: vi.fn(),
     from: vi.fn((table: string) => {
       if (table === "session_participants") {
         const chain = {

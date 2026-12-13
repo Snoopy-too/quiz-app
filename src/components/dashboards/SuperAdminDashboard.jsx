@@ -1,6 +1,6 @@
 // src/components/dashboards/SuperAdminDashboard.jsx
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { supabase } from "../../supabaseClient";
 import { UserPlus, Edit2, Trash2, Key, Users, UserCheck, UserX, Search, ArrowUpDown, ArrowUp, ArrowDown, School, Plus, BarChart3, CheckSquare, Check } from "lucide-react";
@@ -380,21 +380,53 @@ export default function SuperAdminDashboard({ setView, appState, setSelectedTeac
     setShowPasswordModal(true);
   };
 
-  // Derived teachers list
-  const teachers = users.filter((u) => u.role === "teacher");
+  // Derived teachers list & O(1) lookup maps
+  const teachers = useMemo(
+    () => users.filter((u) => u.role === "teacher"),
+    [users],
+  );
+
+  const schoolNameById = useMemo(() => {
+    const map = new Map();
+    for (const s of schools) {
+      map.set(s.id, s.name);
+    }
+    return map;
+  }, [schools]);
+
+  const userNameById = useMemo(() => {
+    const map = new Map();
+    for (const u of users) {
+      map.set(u.id, u.name);
+    }
+    return map;
+  }, [users]);
+
+  const schoolCountsById = useMemo(() => {
+    const map = new Map();
+    for (const u of users) {
+      if (!u.school_id) continue;
+      let counts = map.get(u.school_id);
+      if (!counts) {
+        counts = { teachers: 0, students: 0 };
+        map.set(u.school_id, counts);
+      }
+      if (u.role === "teacher") counts.teachers += 1;
+      else if (u.role === "student") counts.students += 1;
+    }
+    return map;
+  }, [users]);
 
   // Helper: look up school name by ID
   const getSchoolName = (schoolId) => {
     if (!schoolId) return "—";
-    const school = schools.find((s) => s.id === schoolId);
-    return school ? school.name : "—";
+    return schoolNameById.get(schoolId) || "—";
   };
 
   // Helper: look up teacher name by ID
   const getTeacherName = (teacherId) => {
     if (!teacherId) return "—";
-    const teacher = users.find((u) => u.id === teacherId);
-    return teacher ? teacher.name : "—";
+    return userNameById.get(teacherId) || "—";
   };
 
   // Selection handlers
@@ -433,22 +465,38 @@ export default function SuperAdminDashboard({ setView, appState, setSelectedTeac
   };
 
   // Filter users
-  const filteredUsers = users.filter(user => {
-    const matchesSearch = user.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      user.email?.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesRole = filterRole === "all" || user.role === filterRole;
-    const matchesSchool = filterSchool === "all" || user.school_id === filterSchool || (filterSchool === "none" && !user.school_id);
-    return matchesSearch && matchesRole && matchesSchool;
-  });
+  const filteredUsers = useMemo(() => {
+    const searchLower = searchTerm.toLowerCase();
+    return users.filter(user => {
+      const matchesSearch = !searchLower ||
+        user.name?.toLowerCase().includes(searchLower) ||
+        user.email?.toLowerCase().includes(searchLower);
+      const matchesRole = filterRole === "all" || user.role === filterRole;
+      const matchesSchool = filterSchool === "all" || user.school_id === filterSchool || (filterSchool === "none" && !user.school_id);
+      return matchesSearch && matchesRole && matchesSchool;
+    });
+  }, [users, searchTerm, filterRole, filterSchool]);
 
   // Stats
-  const stats = {
-    total: users.length,
-    teachers: users.filter(u => u.role === "teacher").length,
-    students: users.filter(u => u.role === "student").length,
-    admins: users.filter(u => u.role === "superadmin").length,
-    pending: users.filter(u => !u.approved || !u.verified).length
-  };
+  const stats = useMemo(() => {
+    let teachersCount = 0;
+    let studentsCount = 0;
+    let adminsCount = 0;
+    let pendingCount = 0;
+    for (const u of users) {
+      if (u.role === "teacher") teachersCount += 1;
+      else if (u.role === "student") studentsCount += 1;
+      else if (u.role === "superadmin") adminsCount += 1;
+      if (!u.approved || !u.verified) pendingCount += 1;
+    }
+    return {
+      total: users.length,
+      teachers: teachersCount,
+      students: studentsCount,
+      admins: adminsCount,
+      pending: pendingCount,
+    };
+  }, [users]);
 
   // Handle column sort
   const handleSort = (column) => {
@@ -471,48 +519,50 @@ export default function SuperAdminDashboard({ setView, appState, setSelectedTeac
   };
 
   // Sort filtered users
-  const sortedUsers = [...filteredUsers].sort((a, b) => {
-    let aVal = a[sortColumn];
-    let bVal = b[sortColumn];
+  const sortedUsers = useMemo(() => {
+    return [...filteredUsers].sort((a, b) => {
+      let aVal = a[sortColumn];
+      let bVal = b[sortColumn];
 
-    // Special handling for teacher_id
-    if (sortColumn === "teacher_id") {
-      aVal = getTeacherName(a.teacher_id);
-      bVal = getTeacherName(b.teacher_id);
-    }
+      // Special handling for teacher_id
+      if (sortColumn === "teacher_id") {
+        aVal = a.teacher_id ? (userNameById.get(a.teacher_id) || "—") : "—";
+        bVal = b.teacher_id ? (userNameById.get(b.teacher_id) || "—") : "—";
+      }
 
-    // Special handling for school_id
-    if (sortColumn === "school_id") {
-      aVal = getSchoolName(a.school_id);
-      bVal = getSchoolName(b.school_id);
-    }
+      // Special handling for school_id
+      if (sortColumn === "school_id") {
+        aVal = a.school_id ? (schoolNameById.get(a.school_id) || "—") : "—";
+        bVal = b.school_id ? (schoolNameById.get(b.school_id) || "—") : "—";
+      }
 
-    // Handle null/undefined values
-    if (aVal == null) aVal = "";
-    if (bVal == null) bVal = "";
+      // Handle null/undefined values
+      if (aVal == null) aVal = "";
+      if (bVal == null) bVal = "";
 
-    // Special handling for dates
-    if (sortColumn === "created_at") {
-      aVal = new Date(aVal || 0).getTime();
-      bVal = new Date(bVal || 0).getTime();
-    }
+      // Special handling for dates
+      if (sortColumn === "created_at") {
+        aVal = new Date(aVal || 0).getTime();
+        bVal = new Date(bVal || 0).getTime();
+      }
 
-    // Special handling for status (combined verified + approved)
-    if (sortColumn === "status") {
-      aVal = (a.verified ? 2 : 0) + (a.approved ? 1 : 0);
-      bVal = (b.verified ? 2 : 0) + (b.approved ? 1 : 0);
-    }
+      // Special handling for status (combined verified + approved)
+      if (sortColumn === "status") {
+        aVal = (a.verified ? 2 : 0) + (a.approved ? 1 : 0);
+        bVal = (b.verified ? 2 : 0) + (b.approved ? 1 : 0);
+      }
 
-    // String comparison
-    if (typeof aVal === "string" && typeof bVal === "string") {
-      aVal = aVal.toLowerCase();
-      bVal = bVal.toLowerCase();
-    }
+      // String comparison
+      if (typeof aVal === "string" && typeof bVal === "string") {
+        aVal = aVal.toLowerCase();
+        bVal = bVal.toLowerCase();
+      }
 
-    if (aVal < bVal) return sortDirection === "asc" ? -1 : 1;
-    if (aVal > bVal) return sortDirection === "asc" ? 1 : -1;
-    return 0;
-  });
+      if (aVal < bVal) return sortDirection === "asc" ? -1 : 1;
+      if (aVal > bVal) return sortDirection === "asc" ? 1 : -1;
+      return 0;
+    });
+  }, [filteredUsers, sortColumn, sortDirection, userNameById, schoolNameById]);
 
   return (
     <div className="min-h-screen bg-canvas">
@@ -571,8 +621,9 @@ export default function SuperAdminDashboard({ setView, appState, setSelectedTeac
                       <tr><td colSpan="5" className="p-8 text-center text-gray-500">No schools yet. Create one to get started.</td></tr>
                     ) : (
                       schools.map((school) => {
-                        const schoolTeachers = users.filter(u => u.school_id === school.id && u.role === "teacher").length;
-                        const schoolStudents = users.filter(u => u.school_id === school.id && u.role === "student").length;
+                        const counts = schoolCountsById.get(school.id);
+                        const schoolTeachers = counts?.teachers ?? 0;
+                        const schoolStudents = counts?.students ?? 0;
                         return (
                           <tr key={school.id} className="hover:bg-gray-50">
                             <td className="p-4 font-medium">{school.name}</td>

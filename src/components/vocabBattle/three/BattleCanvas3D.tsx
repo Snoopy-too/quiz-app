@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { BattleSceneEffect, PlayerRole } from "../../../domain/vocabBattle/types";
 import { BattleSceneController } from "./BattleSceneController";
 
@@ -9,26 +9,23 @@ export interface BattleCanvas3DProps {
   maxHp: number;
   activeTorpedoJa: string | null;
   isIncomingToMe: boolean;
-  flightRemainingMs: number;
-  flightDurationMs: number;
   settledSunkRole?: PlayerRole | null;
   registerSceneListener: (listener: ((effect: BattleSceneEffect) => void) | null) => void;
 }
 
-export default function BattleCanvas3D({
+const BattleCanvas3D = memo(function BattleCanvas3D({
   myRole,
   hostHp,
   guestHp,
   maxHp,
   activeTorpedoJa,
   isIncomingToMe,
-  flightRemainingMs,
-  flightDurationMs,
   settledSunkRole,
   registerSceneListener,
 }: BattleCanvas3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const labelRef = useRef<HTMLDivElement | null>(null);
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<BattleSceneController | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
@@ -40,6 +37,7 @@ export default function BattleCanvas3D({
       container,
       myRole,
       onContextLost: () => setContextLost(true),
+      onContextRestored: () => setContextLost(false),
       onProjectionUpdate: (proj) => {
         const el = labelRef.current;
         if (!el) return;
@@ -48,7 +46,10 @@ export default function BattleCanvas3D({
           return;
         }
         el.style.opacity = "1";
-        el.style.transform = `translate3d(${Math.round(proj.x)}px, ${Math.round(proj.y)}px, 0) translate(-50%, -120%)`;
+        el.style.transform = `translate3d(${proj.x}px, ${proj.y}px, 0) translate(-50%, -120%)`;
+        if (progressBarRef.current) {
+          progressBarRef.current.style.width = `${proj.remainingPct}%`;
+        }
       },
     });
 
@@ -74,11 +75,6 @@ export default function BattleCanvas3D({
     }
   }, [settledSunkRole]);
 
-  const progressPct =
-    flightDurationMs > 0
-      ? Math.max(0, Math.min(100, (flightRemainingMs / flightDurationMs) * 100))
-      : 0;
-
   return (
     <div className="relative h-full w-full overflow-hidden bg-brand-900">
       <div ref={containerRef} className="h-full w-full" />
@@ -103,10 +99,11 @@ export default function BattleCanvas3D({
               </p>
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
                 <div
+                  ref={progressBarRef}
                   className={`h-full transition-none ${
                     isIncomingToMe ? "bg-danger-600" : "bg-brand-600"
                   }`}
-                  style={{ width: `${progressPct}%` }}
+                  style={{ width: "100%" }}
                 />
               </div>
             </div>
@@ -132,4 +129,6 @@ export default function BattleCanvas3D({
       )}
     </div>
   );
-}
+});
+
+export default BattleCanvas3D;

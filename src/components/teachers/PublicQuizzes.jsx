@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { supabase } from "../../supabaseClient";
@@ -61,25 +61,60 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
   });
 
   useEffect(() => {
+    let cancelled = false;
+
     const init = async () => {
       setLoading(true);
-      const themesMap = await fetchThemes();
-      await fetchImportedQuizzes();
-      await fetchPublicQuizzes(themesMap);
+      setError(null);
+
+      let userId = appState.currentUser?.id || null;
+      if (!userId) {
+        const { data: user } = await supabase.auth.getUser();
+        userId = user?.user?.id || null;
+      }
+
+      if (cancelled) return;
+      if (!userId) {
+        setError(t("errors.notAuthenticated"));
+        setLoading(false);
+        return;
+      }
+
+      const [themesMap, importedMap, quizzesResult] = await Promise.all([
+        fetchThemes(),
+        fetchImportedQuizzes(userId),
+        fetchPublicQuizzesRaw(userId),
+      ]);
+
+      if (cancelled) return;
+      setThemesById(themesMap);
+      setImportedQuizzes(importedMap);
+
+      if (quizzesResult.error) {
+        setError(quizzesResult.error.message);
+      } else {
+        const hydrated = quizzesResult.quizzes.map((quiz) => ({
+          ...quiz,
+          themeDetails: themesMap[quiz.theme_id] || null,
+        }));
+        setPublicQuizzes(hydrated);
+      }
+      setLoading(false);
     };
+
     init();
-  }, [viewType, appState.currentUser?.school_id]);
+    return () => {
+      cancelled = true;
+    };
+  }, [viewType, appState.currentUser?.school_id, appState.currentUser?.id]);
 
   // Fetch quizzes that the current user has imported (have source_quiz_id)
-  const fetchImportedQuizzes = async () => {
+  const fetchImportedQuizzes = async (userId) => {
     try {
-      const { data: user } = await supabase.auth.getUser();
-      if (!user?.user) return;
-
       const { data, error: fetchError } = await supabase
         .from("quizzes")
         .select("id, source_quiz_id, imported_at")
-        .eq("created_by", user.user.id)
+        .eq("created_by", userId)
         .not("source_quiz_id", "is", null)
         .order("imported_at", { ascending: true });
 
@@ -93,9 +128,10 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
           importedAt: quiz.imported_at
         };
       });
-      setImportedQuizzes(importedMap);
+      return importedMap;
     } catch (err) {
       console.error("Error fetching imported quizzes:", err.message);
+      return {};
     }
   };
 
@@ -112,7 +148,6 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
         mapped[theme.id] = theme;
       });
 
-      setThemesById(mapped);
       return mapped;
     } catch (err) {
       console.error("Error fetching themes:", err.message);
@@ -120,16 +155,9 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
     }
   };
 
-  const fetchPublicQuizzes = async (themeMap = themesById) => {
+  const fetchPublicQuizzesRaw = async (userId) => {
     try {
-      const { data: user } = await supabase.auth.getUser();
-      if (!user?.user) {
-        setError(t('errors.notAuthenticated'));
-        return;
-      }
-
-      // Fetch all public quizzes with creator information (including school_id)
-      const { data, error: fetchError } = await supabase
+      let query = supabase
         .from("quizzes")
         .select(`
           id,
@@ -142,45 +170,42 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
           is_public,
           is_global,
           users!quizzes_created_by_fkey(name, email, avatar_url, school_id),
-          questions(id)
+          questions(count)
         `)
         .eq("is_public", true)
         .order("created_at", { ascending: false });
 
+      if (viewType === "global") {
+        query = query.eq("is_global", true);
+      }
+
+      const { data, error: fetchError } = await query;
+
       if (fetchError) throw fetchError;
 
-      // Get the current teacher's school_id
       const currentSchoolId = appState.currentUser?.school_id;
 
-      // Add question count and theme details, then filter by same school or global
       const quizzesWithCount = (data || [])
         .filter((quiz) => {
           if (viewType === "global") {
             return quiz.is_global === true;
-          } else {
-            // viewType === "public"
-            // If the current teacher has a school_id assigned, show quizzes from creators at the same school.
-            if (currentSchoolId) {
-              return quiz.users?.school_id === currentSchoolId;
-            }
-            // If teacher has no school yet, (only their own quizzes, if any)
-            return quiz.created_by === user.user.id;
           }
+          if (currentSchoolId) {
+            return quiz.users?.school_id === currentSchoolId;
+          }
+          return quiz.created_by === userId;
         })
         .map((quiz) => ({
           ...quiz,
-          questionCount: quiz.questions?.length || 0,
-          themeDetails: themeMap[quiz.theme_id] || null,
+          questionCount: quiz.questions?.[0]?.count ?? (Array.isArray(quiz.questions) ? quiz.questions.length : 0),
           creatorName: quiz.users?.name || quiz.users?.email || "Unknown",
           creatorAvatar: quiz.users?.avatar_url || null,
-          isOwnQuiz: quiz.created_by === user.user.id
+          isOwnQuiz: quiz.created_by === userId
         }));
 
-      setPublicQuizzes(quizzesWithCount);
+      return { quizzes: quizzesWithCount, error: null };
     } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
+      return { quizzes: [], error: err };
     }
   };
 
@@ -198,22 +223,22 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
 
   const importQuiz = async (quizId) => {
     try {
-      // Get original quiz
-      const { data: quiz, error: quizError } = await supabase
-        .from("quizzes")
-        .select("*")
-        .eq("id", quizId)
-        .single();
+      const [quizRes, questionsRes] = await Promise.all([
+        supabase
+          .from("quizzes")
+          .select("*")
+          .eq("id", quizId)
+          .single(),
+        supabase
+          .from("questions")
+          .select("*")
+          .eq("quiz_id", quizId),
+      ]);
 
-      if (quizError) throw quizError;
-
-      // Get questions
-      const { data: questions, error: questionsError } = await supabase
-        .from("questions")
-        .select("*")
-        .eq("quiz_id", quizId);
-
-      if (questionsError) throw questionsError;
+      if (quizRes.error) throw quizRes.error;
+      if (questionsRes.error) throw questionsRes.error;
+      const quiz = quizRes.data;
+      const questions = questionsRes.data;
 
       const nowIso = new Date().toISOString();
       const existingImport = importedQuizzes[quizId];
@@ -325,8 +350,8 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
     }
   };
 
-  // Get filtered and sorted quizzes
-  const getDisplayedQuizzes = () => {
+  // Memoized filtered and sorted quizzes
+  const displayedQuizzes = useMemo(() => {
     let displayed = [...publicQuizzes];
 
     // Apply search
@@ -348,7 +373,7 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
     }
 
     return displayed;
-  };
+  }, [publicQuizzes, searchQuery, sortBy]);
 
   // Helper function to translate theme names
   const translateThemeName = (themeName) => {
@@ -771,21 +796,21 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
                 {t("publicQuizzes.availableQuizzes")}
               </h2>
               <p className="mt-0.5 text-xs text-ink-muted">
-                {getDisplayedQuizzes().length}{" "}
-                {getDisplayedQuizzes().length !== 1 ? t("quiz.quizzes") : t("quiz.quiz")}
+                {displayedQuizzes.length}{" "}
+                {displayedQuizzes.length !== 1 ? t("quiz.quizzes") : t("quiz.quiz")}
                 {searchQuery && ` ${t("manager.matchingSearch", { query: searchQuery })}`}
               </p>
             </div>
 
             {/* Quizzes Grid */}
-            {getDisplayedQuizzes().length === 0 ? (
+            {displayedQuizzes.length === 0 ? (
               <EmptyState
                 icon={<Search className="h-6 w-6" aria-hidden="true" />}
                 title={t("manager.noQuizzesFound", { query: searchQuery })}
               />
             ) : (
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                {getDisplayedQuizzes().map((quiz) => renderQuizCard(quiz))}
+                {displayedQuizzes.map((quiz) => renderQuizCard(quiz))}
               </div>
             )}
           </div>
