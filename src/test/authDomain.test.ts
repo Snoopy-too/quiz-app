@@ -111,5 +111,13 @@ describe("auth domain rules", () => {
       expect(sanitizeNextPath(null)).toBeNull();
       expect(sanitizeNextPath("")).toBeNull();
     });
+
+    it("rejects backslashes and control characters", () => {
+      expect(sanitizeNextPath("/\\evil.com")).toBeNull();
+      expect(sanitizeNextPath("/teacher\\quizzes")).toBeNull();
+      expect(sanitizeNextPath("/teacher\r\nLocation: https://evil.com")).toBeNull();
+      expect(sanitizeNextPath("/teacher\nquizzes")).toBeNull();
+      expect(sanitizeNextPath("/teacher\tquizzes")).toBeNull();
+    });
   });
 });

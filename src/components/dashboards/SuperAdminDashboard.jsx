@@ -67,21 +67,6 @@ export default function SuperAdminDashboard({ setView, appState, setSelectedTeac
   useEffect(() => {
     fetchUsers();
     fetchSchools();
-
-    // Debug: Check current user's role
-    const checkUserRole = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const { data: userData } = await supabase
-          .from("users")
-          .select("role, email, id")
-          .eq("id", user.id)
-          .single();
-        console.log("Current logged in user:", userData);
-        console.log("Auth UID:", user.id);
-      }
-    };
-    checkUserRole();
   }, []);
 
   const fetchSchools = async () => {
@@ -260,17 +245,7 @@ export default function SuperAdminDashboard({ setView, appState, setSelectedTeac
     e.preventDefault();
 
     try {
-      console.log("Attempting to update user:", selectedUser.id);
-      console.log("Update data:", {
-        name: editForm.name,
-        email: editForm.email,
-        role: editForm.role,
-        student_id: editForm.student_id || null,
-        approved: editForm.approved,
-        verified: editForm.verified
-      });
-
-      const { data, error, count } = await supabase
+      const { data, error } = await supabase
         .from("users")
         .update({
           name: editForm.name,
@@ -285,15 +260,13 @@ export default function SuperAdminDashboard({ setView, appState, setSelectedTeac
         .eq("id", selectedUser.id)
         .select();
 
-      console.log("Update result:", { data, error, count });
-
       if (error) {
         console.error("Update error:", error);
         throw error;
       }
 
       if (!data || data.length === 0) {
-        throw new Error("No rows were updated. This might be a permissions issue. Check that your role is 'superadmin' and RLS policies are applied.");
+        throw new Error("No rows were updated. You may not have permission to update this user.");
       }
 
       setAlertModal({
@@ -324,19 +297,31 @@ export default function SuperAdminDashboard({ setView, appState, setSelectedTeac
       onConfirm: async () => {
         setConfirmModal({ ...confirmModal, isOpen: false });
         try {
-          // Note: This only deletes from users table
-          // Auth user deletion requires admin API or user to delete themselves
-          const { error } = await supabase
-            .from("users")
-            .delete()
-            .eq("id", userId);
+          const { error: rpcError } = await supabase.rpc("delete_user_account_admin", {
+            p_target_user_id: userId
+          });
 
-          if (error) throw error;
+          let purgedAuthAccount = true;
+          if (rpcError) {
+            if (rpcError.code === "42883" || rpcError.code === "PGRST202") {
+              purgedAuthAccount = false;
+              const { error: deleteError } = await supabase
+                .from("users")
+                .delete()
+                .eq("id", userId);
+
+              if (deleteError) throw deleteError;
+            } else {
+              throw rpcError;
+            }
+          }
 
           setAlertModal({
             isOpen: true,
             title: "Success",
-            message: "User deleted from database. Note: Auth account still exists.",
+            message: purgedAuthAccount
+              ? "User account deleted completely."
+              : "User deleted from database. Note: Auth account still exists.",
             type: "success"
           });
           fetchUsers();

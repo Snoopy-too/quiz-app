@@ -5,6 +5,7 @@ export const DEFAULT_THEME_GRADIENT = `linear-gradient(135deg, ${DEFAULT_THEME_P
 
 export const TRACK_RING_BG = "#e5e7eb";
 export const TRACK_RING_ACCENT = "#3b82f6";
+export const TRACK_RING_WARNING = "#ca8a04";
 
 export const HAZARD_STRIPE_PENALTY =
   "repeating-linear-gradient(45deg, #dc2626, #dc2626 12px, #000000 12px, #000000 24px)";

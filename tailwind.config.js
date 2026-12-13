@@ -25,7 +25,15 @@ export default {
         },
       },
       fontFamily: {
-        sans: ['"Inter Variable"', '"Noto Sans JP"', "system-ui", "sans-serif"],
+        sans: [
+          '"Inter Variable"',
+          '"Hiragino Sans"',
+          '"Hiragino Kaku Gothic ProN"',
+          '"Yu Gothic"',
+          '"Meiryo"',
+          "system-ui",
+          "sans-serif",
+        ],
       },
       borderRadius: {
         xl: "0.875rem",

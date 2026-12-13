@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   createBrowserRouter,
   Navigate,
@@ -7,9 +7,9 @@ import {
   useNavigate,
   useParams,
   useSearchParams,
+  type RouteObject,
 } from "react-router";
 import ErrorBoundary from "../components/common/ErrorBoundary.jsx";
-import AppShell from "../components/layout/AppShell";
 import { Spinner } from "../components/ui";
 import { resolveLandingPath } from "../domain/auth";
 import { supabase } from "../supabaseClient";
@@ -19,6 +19,8 @@ import { RequireAuth, RequireGuest, RequireRole } from "./guards";
 import { pathToView, useLegacySetView } from "./legacyNavigation";
 import NotFoundPage from "./NotFoundPage";
 import RouteErrorFallback from "./RouteErrorFallback";
+
+const AppShell = lazyWithRetry(() => import("../components/layout/AppShell"));
 
 const Login = lazyWithRetry(() => import("../components/auth/Login"));
 const Register = lazyWithRetry(() => import("../components/auth/Register"));
@@ -32,8 +34,7 @@ const StudentDashboard = lazyWithRetry(() => import("../components/dashboards/St
 const TeacherDashboard = lazyWithRetry(() => import("../components/dashboards/TeacherDashboard"));
 const SuperAdminDashboard = lazyWithRetry(() => import("../components/dashboards/SuperAdminDashboard"));
 
-const CreateQuiz = lazyWithRetry(() => import("../components/quizzes/CreateQuiz"));
-const EditQuiz = lazyWithRetry(() => import("../components/quizzes/EditQuiz"));
+const QuizEditor = lazyWithRetry(() => import("../components/quizzes/QuizEditor"));
 const PreviewQuiz = lazyWithRetry(() => import("../components/quizzes/PreviewQuiz"));
 const TeacherControl = lazyWithRetry(() => import("../components/quizzes/TeacherControl"));
 
@@ -50,7 +51,6 @@ const StudentResults = lazyWithRetry(() => import("../components/students/Studen
 const CreateTeam = lazyWithRetry(() => import("../components/students/CreateTeam"));
 
 const Settings = lazyWithRetry(() => import("../components/settings/Settings"));
-const UiGallery = lazyWithRetry(() => import("./dev/UiGallery"));
 const VocabBattleManager = lazyWithRetry(() => import("../components/teachers/VocabBattleManager"));
 const VocabBattleLobby = lazyWithRetry(() => import("../components/vocabBattle/VocabBattleLobby"));
 const VocabBattleArena = lazyWithRetry(() => import("../components/vocabBattle/VocabBattleArena"));
@@ -84,6 +84,8 @@ function ShellFrame() {
   const location = useLocation();
   const currentView = pathToView(location.pathname);
   const [pendingAssignmentCount, setPendingAssignmentCount] = useState(0);
+  const lastFetchedStudentRef = useRef<string | null>(null);
+  const prevPathnameRef = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,6 +94,20 @@ function ShellFrame() {
     const approved = appState.currentUser?.approved;
 
     if (role !== "student" || !studentId || !approved) {
+      lastFetchedStudentRef.current = null;
+      prevPathnameRef.current = null;
+      return;
+    }
+
+    const studentKey = `${studentId}:${role}:${approved}`;
+    const isStudentDashboardOrAssignments =
+      location.pathname === "/student" || location.pathname === "/student/assignments";
+    const isInitialLoginFetch = lastFetchedStudentRef.current !== studentKey;
+    const isReturningToAssignmentsView =
+      isStudentDashboardOrAssignments && prevPathnameRef.current !== location.pathname;
+
+    if (!isInitialLoginFetch && !isReturningToAssignmentsView) {
+      prevPathnameRef.current = location.pathname;
       return;
     }
 
@@ -101,6 +117,8 @@ function ShellFrame() {
           p_student_id: studentId,
         });
         if (!cancelled && !error && typeof data === "number") {
+          lastFetchedStudentRef.current = studentKey;
+          prevPathnameRef.current = location.pathname;
           setPendingAssignmentCount(data);
           return;
         }
@@ -109,14 +127,16 @@ function ShellFrame() {
       }
 
       try {
-        const { data, error } = await supabase
+        const { count, error } = await supabase
           .from("quiz_assignments")
-          .select("id")
+          .select("id", { count: "exact", head: true })
           .eq("student_id", studentId)
           .in("status", ["pending", "in_progress"])
           .gt("deadline", new Date().toISOString());
-        if (!cancelled && !error && data) {
-          setPendingAssignmentCount(data.length);
+        if (!cancelled && !error && typeof count === "number") {
+          lastFetchedStudentRef.current = studentKey;
+          prevPathnameRef.current = location.pathname;
+          setPendingAssignmentCount(count);
         }
       } catch {
         // Non-critical badge fetch
@@ -135,16 +155,18 @@ function ShellFrame() {
       : 0;
 
   return (
-    <AppShell
-      currentView={currentView}
-      setView={setView}
-      appState={appState}
-      pendingAssignmentCount={displayedPendingCount}
-    >
-      <LazyWrap>
-        <Outlet />
-      </LazyWrap>
-    </AppShell>
+    <LazyWrap>
+      <AppShell
+        currentView={currentView}
+        setView={setView}
+        appState={appState}
+        pendingAssignmentCount={displayedPendingCount}
+      >
+        <LazyWrap>
+          <Outlet />
+        </LazyWrap>
+      </AppShell>
+    </LazyWrap>
   );
 }
 
@@ -351,14 +373,14 @@ function ManageQuizzesRoute() {
 function CreateQuizRoute() {
   const { appState } = useAppAuth();
   const setView = useLegacySetView();
-  return <CreateQuiz setView={setView} appState={appState} />;
+  return <QuizEditor setView={setView} appState={appState} />;
 }
 
 function EditQuizRoute() {
   const { appState } = useAppAuth();
   const setView = useLegacySetView();
   const { quizId } = useParams();
-  return <EditQuiz setView={setView} quizId={quizId} appState={appState} />;
+  return <QuizEditor quizId={quizId} setView={setView} appState={appState} />;
 }
 
 function PreviewQuizRoute() {
@@ -401,6 +423,10 @@ function ReportsRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialQuizId = searchParams.get("quizId");
   const queryTeacherId = searchParams.get("teacherId");
+  const scopedTeacherId =
+    appState.currentUser?.role === "superadmin"
+      ? queryTeacherId || selectedTeacherId
+      : undefined;
 
   return (
     <Reports
@@ -414,7 +440,7 @@ function ReportsRoute() {
           setSearchParams(next, { replace: true });
         }
       }}
-      teacherId={queryTeacherId || selectedTeacherId}
+      teacherId={scopedTeacherId}
     />
   );
 }
@@ -492,18 +518,20 @@ function VocabBattleArenaRoute() {
 }
 
 export function createAppRouter(RootComponent: React.ComponentType) {
-  const devRoutes = import.meta.env.DEV
-    ? [
-        {
-          path: "/dev/ui",
-          element: (
-            <LazyWrap>
-              <UiGallery />
-            </LazyWrap>
-          ),
-        },
-      ]
-    : [];
+  let devRoutes: RouteObject[] = [];
+  if (import.meta.env.DEV) {
+    const UiGallery = lazyWithRetry(() => import("./dev/UiGallery"));
+    devRoutes = [
+      {
+        path: "/dev/ui",
+        element: (
+          <LazyWrap>
+            <UiGallery />
+          </LazyWrap>
+        ),
+      },
+    ];
+  }
 
   return createBrowserRouter([
     {

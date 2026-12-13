@@ -43,6 +43,7 @@ import ConfirmModal from "../common/ConfirmModal";
 import MediaUploadZone from "./MediaUploadZone";
 import ThemeSelector from "./ThemeSelector";
 import { useQuizEditor, type SaveStatus } from "../../hooks/useQuizEditor";
+import type { LegacyNavData } from "../../routes/legacyNavigation";
 import { getQuestionKey, type EditorQuestion, type QuestionType } from "../../schemas/quiz";
 import {
   DEFAULT_THEME_PRIMARY,
@@ -69,7 +70,7 @@ const POINTS_OPTIONS = [0, 50, 100, 200, 500, 1000];
 
 export interface QuizEditorProps {
   quizId?: string;
-  setView?: (view: string, data?: unknown) => void;
+  setView?: (view: string, data?: LegacyNavData) => void;
   appState?: {
     currentUser?: {
       id?: string;

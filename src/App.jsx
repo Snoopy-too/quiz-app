@@ -34,12 +34,7 @@ function AppBootstrapShell() {
   }, [location]);
 
   const [appState, setAppState] = useState({
-    users: [],
-    quizzes: [],
-    categories: [],
     currentUser: null,
-    pendingVerifications: [],
-    activeSessions: [],
   });
   const [authReady, setAuthReady] = useState(false);
   const [selectedTeacherId, setSelectedTeacherId] = useState(() => {
@@ -53,7 +48,6 @@ function AppBootstrapShell() {
     }
     return null;
   });
-  const [formData, setFormData] = useState({});
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
 
@@ -156,7 +150,7 @@ function AppBootstrapShell() {
       if (pErr) {
         if (pErr.message?.includes("teacher_invite_code")) {
           setError(
-            "Database schema is missing the teacher_invite_code column. Run add-teacher-invite-code-column.sql in Supabase.",
+            "Failed to load profile due to a server configuration error. Please contact your administrator.",
           );
         } else {
           setError(`Failed to load profile: ${pErr.message}`);
@@ -208,6 +202,10 @@ function AppBootstrapShell() {
     load();
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "INITIAL_SESSION") {
+        return;
+      }
+
       const logoutInitiated = sessionStorage.getItem("quizapp_logout_initiated");
       if (logoutInitiated && event === "SIGNED_IN") {
         supabase.auth.signOut({ scope: "global" });
@@ -242,7 +240,7 @@ function AppBootstrapShell() {
         if (profileError) {
           if (profileError.message?.includes("teacher_invite_code")) {
             setError(
-              "Database schema is missing the teacher_invite_code column. Run add-teacher-invite-code-column.sql in Supabase.",
+              "Failed to load profile due to a server configuration error. Please contact your administrator.",
             );
           } else {
             setError(`Failed to load profile: ${profileError.message}`);
@@ -328,46 +326,16 @@ function AppBootstrapShell() {
             .single();
 
           if (createError) {
-            const { data: orphanedProfile } = await supabase
+            const { data: existingProfile } = await supabase
               .from("users")
               .select(PROFILE_SELECT)
-              .eq("email", email)
+              .eq("id", session.user.id)
               .maybeSingle();
 
-            if (orphanedProfile && orphanedProfile.id !== session.user.id) {
-              await supabase.from("users").delete().eq("id", orphanedProfile.id);
-
-              const { data: freshProfile, error: reinsertError } = await supabase
-                .from("users")
-                .insert({
-                  id: session.user.id,
-                  email,
-                  name,
-                  role: null,
-                  teacher_invite_code: null,
-                  teacher_id: null,
-                  verified: true,
-                  approved: false,
-                })
-                .select()
-                .single();
-
-              if (reinsertError) {
-                setError("Failed to set up your account. Please contact support.");
-                await supabase.auth.signOut();
-                setAuthReady(true);
-                navigate("/login", { replace: true });
-                return;
-              }
-
-              setAppState((s) => ({ ...s, currentUser: freshProfile }));
+            if (existingProfile) {
+              setAppState((s) => ({ ...s, currentUser: existingProfile }));
               setAuthReady(true);
-              navigate("/complete-profile", { replace: true });
-              return;
-            } else if (orphanedProfile) {
-              setAppState((s) => ({ ...s, currentUser: orphanedProfile }));
-              setAuthReady(true);
-              if (!orphanedProfile.role) {
+              if (!existingProfile.role) {
                 navigate("/complete-profile", { replace: true });
               }
               return;
@@ -403,13 +371,11 @@ function AppBootstrapShell() {
       setError,
       success,
       setSuccess,
-      formData,
-      setFormData,
       selectedTeacherId,
       setSelectedTeacherId,
       refreshProfile,
     }),
-    [appState, authReady, error, success, formData, selectedTeacherId, refreshProfile],
+    [appState, authReady, error, success, selectedTeacherId, refreshProfile],
   );
 
   return (

@@ -15,13 +15,25 @@ export default function RegistrationSuccess({ setView }) {
 
     const poll = setInterval(async () => {
       try {
-        const { data } = await supabase
-          .from("users")
-          .select("approved")
-          .eq("email", email)
-          .maybeSingle();
+        let isApproved = false;
+        const { data, error } = await supabase.rpc("check_registration_approved", {
+          p_email: email,
+        });
 
-        if (data?.approved) {
+        if (error) {
+          if (error.code === "42883" || error.code === "PGRST202") {
+            const { data: fallbackData } = await supabase
+              .from("users")
+              .select("approved")
+              .eq("email", email)
+              .maybeSingle();
+            isApproved = Boolean(fallbackData?.approved);
+          }
+        } else {
+          isApproved = Boolean(data);
+        }
+
+        if (isApproved) {
           setApproved(true);
           clearInterval(poll);
           sessionStorage.removeItem("quizapp_registered_email");

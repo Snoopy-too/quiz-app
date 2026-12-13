@@ -179,10 +179,19 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
     setError(null);
 
     try {
-      const { data: sessions, error: sessionError } = await supabase
-        .from("quiz_sessions")
-        .select("*")
-        .eq("pin", quizPin);
+      let { data: sessions, error: sessionError } = await supabase.rpc(
+        "lookup_session_by_pin",
+        { p_pin: quizPin }
+      );
+
+      if (sessionError && (sessionError.code === "42883" || sessionError.code === "PGRST202")) {
+        const fallback = await supabase
+          .from("quiz_sessions")
+          .select("*")
+          .eq("pin", quizPin);
+        sessions = fallback.data;
+        sessionError = fallback.error;
+      }
 
       if (sessionError) throw sessionError;
 

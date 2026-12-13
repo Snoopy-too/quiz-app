@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   AlertCircle,
@@ -16,7 +16,6 @@ import {
   Users,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import QRCode from "react-qr-code";
 import {
   Badge,
   Button,
@@ -27,6 +26,7 @@ import {
   EmptyState,
   PageHeader,
   Skeleton,
+  Spinner,
   useToast,
 } from "../ui";
 import { useTeacherDashboard } from "../../hooks/useTeacherDashboard";
@@ -35,7 +35,10 @@ import {
   startQuizSession,
 } from "../../infrastructure/dashboardRepository";
 import { supabase } from "../../supabaseClient";
+import { lazyWithRetry } from "../../utils/lazyWithRetry";
 import { formatTeacherCode, generateTeacherCode } from "../../utils/teacherCode";
+
+const QRCode = lazyWithRetry(() => import("react-qr-code"));
 
 function getGreetingKey() {
   const hour = new Date().getHours();
@@ -67,14 +70,29 @@ export default function TeacherDashboard({ appState, setAppState, setView }) {
         try {
           let newCode = "";
           let codeExists = true;
-          while (codeExists) {
+          for (let attempt = 0; attempt < 20 && codeExists; attempt += 1) {
             newCode = generateTeacherCode();
-            const { data: existing } = await supabase
-              .from("users")
-              .select("id")
-              .eq("teacher_code", newCode)
-              .maybeSingle();
-            codeExists = Boolean(existing);
+            const { data: available, error: rpcErr } = await supabase.rpc(
+              "is_teacher_code_available",
+              { p_code: newCode },
+            );
+
+            if (!rpcErr) {
+              codeExists = !available;
+            } else if (rpcErr.code === "42883" || rpcErr.code === "PGRST202") {
+              const { data: existing, error: selectErr } = await supabase
+                .from("users")
+                .select("id")
+                .eq("teacher_code", newCode)
+                .maybeSingle();
+              if (selectErr) throw selectErr;
+              codeExists = Boolean(existing);
+            } else {
+              throw rpcErr;
+            }
+          }
+          if (codeExists) {
+            throw new Error("Could not allocate a unique teacher code");
           }
 
           const { error: updateErr } = await supabase
@@ -570,7 +588,15 @@ export default function TeacherDashboard({ appState, setAppState, setView }) {
         {inviteUrl && (
           <div className="flex flex-col items-center gap-4 py-2">
             <div className="rounded-xl border border-line bg-white p-4">
-              <QRCode value={inviteUrl} size={192} />
+              <Suspense
+                fallback={
+                  <div className="flex h-48 w-48 items-center justify-center">
+                    <Spinner size="md" />
+                  </div>
+                }
+              >
+                <QRCode value={inviteUrl} size={192} />
+              </Suspense>
             </div>
             <p className="font-mono text-lg font-bold tracking-wider text-brand-700">
               {formattedCode}

@@ -10,6 +10,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           vendor: ['react', 'react-dom'],
+          'router-i18n': ['react-router', 'i18next', 'react-i18next', 'i18next-browser-languagedetector'],
           supabase: ['@supabase/supabase-js'],
           'three-engine': ['three'],
         },

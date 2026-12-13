@@ -2,12 +2,7 @@ import { createContext, useContext, type Dispatch, type SetStateAction } from "r
 import type { AuthProfile } from "../domain/auth";
 
 export interface AppStateShape {
-  users: unknown[];
-  quizzes: unknown[];
-  categories: unknown[];
   currentUser: AuthProfile | null;
-  pendingVerifications: unknown[];
-  activeSessions: unknown[];
 }
 
 export interface AppAuthContextValue {
@@ -18,8 +13,6 @@ export interface AppAuthContextValue {
   setError: (msg: string | null) => void;
   success: string | null;
   setSuccess: (msg: string | null) => void;
-  formData: Record<string, unknown>;
-  setFormData: Dispatch<SetStateAction<Record<string, unknown>>>;
   selectedTeacherId: string | null;
   setSelectedTeacherId: Dispatch<SetStateAction<string | null>>;
   refreshProfile: () => Promise<AuthProfile | null>;

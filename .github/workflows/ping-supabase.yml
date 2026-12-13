@@ -6,6 +6,8 @@ on:
     - cron: '0 0 * * *'
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   ping:
     name: Keep-Alive Ping
@@ -25,14 +27,11 @@ jobs:
             exit 1
           fi
 
-          # Query Supabase PostgREST endpoint to keep database active
-          RESPONSE=$(curl -s -w "\n%{http_code}" \
+          # Query Supabase PostgREST public read-only endpoint to keep database active
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
             -H "apikey: ${KEY}" \
             -H "Authorization: Bearer ${KEY}" \
-            "${URL}/rest/v1/quiz_sessions?select=id&limit=1")
-
-          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
-          BODY=$(echo "$RESPONSE" | sed '$d')
+            "${URL}/rest/v1/funny_nicknames?select=id&limit=1")
 
           echo "HTTP Status: $HTTP_CODE"
 
@@ -42,7 +41,6 @@ jobs:
             echo "::error::Supabase project is currently paused (HTTP 503). Please unpause it via the Supabase dashboard."
             exit 1
           else
-            echo "::error::Supabase ping failed with HTTP $HTTP_CODE: $BODY"
+            echo "::error::Supabase ping failed with HTTP $HTTP_CODE"
             exit 1
           fi
-

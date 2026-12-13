@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router";
-import { resolveLandingPath, sanitizeNextPath } from "../domain/auth";
+import { evaluateProfileGate, sanitizeNextPath } from "../domain/auth";
 import { Spinner } from "../components/ui";
 import { useAppAuth } from "./authContext";
 
@@ -22,14 +22,15 @@ export function RequireGuest({ children }: { children: ReactNode }) {
 
   const user = appState.currentUser;
   if (user) {
-    if (!user.role) {
-      return <Navigate to="/complete-profile" replace />;
+    const gate = evaluateProfileGate(user);
+    if (gate.status === "complete-profile") {
+      return <Navigate to={gate.landingPath} replace />;
     }
-    if (user.role === "teacher" && !user.approved) {
+    if (gate.status === "blocked") {
       return <>{children}</>;
     }
     const next = sanitizeNextPath(new URLSearchParams(location.search).get("next"));
-    return <Navigate to={next || resolveLandingPath(user)} replace />;
+    return <Navigate to={next || gate.landingPath} replace />;
   }
 
   return <>{children}</>;
@@ -82,16 +83,17 @@ export function RequireRole({
     return <Navigate to={`/login${nextQuery}`} replace />;
   }
 
-  if (!user.role) {
-    return <Navigate to="/complete-profile" replace />;
+  const gate = evaluateProfileGate(user);
+  if (gate.status === "complete-profile") {
+    return <Navigate to={gate.landingPath} replace />;
   }
 
-  if (user.role === "teacher" && !user.approved) {
+  if (gate.status === "blocked") {
     return <Navigate to="/login" replace />;
   }
 
-  if (!roles.includes(user.role)) {
-    return <Navigate to={resolveLandingPath(user)} replace />;
+  if (!user.role || !roles.includes(user.role)) {
+    return <Navigate to={gate.landingPath} replace />;
   }
 
   return <>{children}</>;

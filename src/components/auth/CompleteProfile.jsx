@@ -5,6 +5,10 @@ import { generateTeacherCode, unformatTeacherCode } from "../../utils/teacherCod
 import AuthLayout from "./AuthLayout";
 import { Button, Field, Input, Select } from "../ui";
 
+function isRpcMissingError(error) {
+  return error?.code === "42883" || error?.code === "PGRST202";
+}
+
 export default function CompleteProfile({ user, setAppState, setView, setSuccess, setError }) {
   const { t } = useTranslation();
   const [teacherInviteCode, setTeacherInviteCode] = useState(user?.teacher_invite_code || "");
@@ -32,7 +36,7 @@ export default function CompleteProfile({ user, setAppState, setView, setSuccess
     setError?.("");
     setSuccess?.("");
 
-    if (!role) {
+    if (role !== "student" && role !== "teacher") {
       setLocalError(t("errors.selectRoleToContinue") || "Please select your role to continue.");
       return;
     }
@@ -57,18 +61,43 @@ export default function CompleteProfile({ user, setAppState, setView, setSuccess
       if (role === "student") {
         const cleanedCode = unformatTeacherCode(trimmedCode);
 
-        const { data: teacher, error: teacherError } = await supabase
-          .from("users")
-          .select("id, teacher_code, name, school_id")
-          .eq("teacher_code", cleanedCode)
-          .eq("role", "teacher")
-          .maybeSingle();
+        let teacher = null;
+        const { data: rpcTeachers, error: rpcTeacherError } = await supabase.rpc(
+          "validate_teacher_invite_code",
+          { p_code: cleanedCode },
+        );
 
-        if (teacherError) {
-          throw new Error(
-            t("errors.unableToValidateTeacherCode") ||
-              "Unable to validate teacher invitation code. Please try again.",
-          );
+        if (rpcTeacherError) {
+          if (!isRpcMissingError(rpcTeacherError)) {
+            throw new Error(
+              t("errors.unableToValidateTeacherCode") ||
+                "Unable to validate teacher invitation code. Please try again.",
+            );
+          }
+          const { data: fallbackTeacher, error: fallbackError } = await supabase
+            .from("users")
+            .select("id, teacher_code, name, school_id")
+            .eq("teacher_code", cleanedCode)
+            .eq("role", "teacher")
+            .maybeSingle();
+
+          if (fallbackError) {
+            throw new Error(
+              t("errors.unableToValidateTeacherCode") ||
+                "Unable to validate teacher invitation code. Please try again.",
+            );
+          }
+          if (fallbackTeacher) {
+            teacher = {
+              teacher_id: fallbackTeacher.id,
+              teacher_name: fallbackTeacher.name,
+              school_id: fallbackTeacher.school_id,
+            };
+          }
+        } else if (Array.isArray(rpcTeachers) && rpcTeachers.length > 0) {
+          teacher = rpcTeachers[0];
+        } else if (rpcTeachers && !Array.isArray(rpcTeachers)) {
+          teacher = rpcTeachers;
         }
 
         if (!teacher) {
@@ -80,7 +109,7 @@ export default function CompleteProfile({ user, setAppState, setView, setSuccess
           return;
         }
 
-        updates.teacher_id = teacher.id;
+        updates.teacher_id = teacher.teacher_id;
         updates.teacher_invite_code = cleanedCode;
         updates.student_id = studentId.trim() || null;
         updates.school_id = teacher.school_id || null;
@@ -101,20 +130,35 @@ export default function CompleteProfile({ user, setAppState, setView, setSuccess
           while (!uniqueCode && attempts < 10) {
             attempts += 1;
             const candidate = generateTeacherCode();
-            const { data: codeMatch, error: codeError } = await supabase
-              .from("users")
-              .select("id")
-              .eq("teacher_code", candidate)
-              .maybeSingle();
+            const { data: isAvailable, error: availError } = await supabase.rpc(
+              "is_teacher_code_available",
+              { p_code: candidate },
+            );
 
-            if (codeError) {
-              throw new Error(
-                t("errors.unableToGenerateTeacherCode") ||
-                  "Unable to generate teacher code. Please try again.",
-              );
-            }
+            if (availError) {
+              if (!isRpcMissingError(availError)) {
+                throw new Error(
+                  t("errors.unableToGenerateTeacherCode") ||
+                    "Unable to generate teacher code. Please try again.",
+                );
+              }
+              const { data: codeMatch, error: codeError } = await supabase
+                .from("users")
+                .select("id")
+                .eq("teacher_code", candidate)
+                .maybeSingle();
 
-            if (!codeMatch) {
+              if (codeError) {
+                throw new Error(
+                  t("errors.unableToGenerateTeacherCode") ||
+                    "Unable to generate teacher code. Please try again.",
+                );
+              }
+
+              if (!codeMatch) {
+                uniqueCode = candidate;
+              }
+            } else if (isAvailable) {
               uniqueCode = candidate;
             }
           }
@@ -173,7 +217,7 @@ export default function CompleteProfile({ user, setAppState, setView, setSuccess
       }));
 
       if (role === "student" && (teacherInviteCode || (user && user.teacher_id))) {
-        const teacherName = linkedTeacher?.name || "your teacher";
+        const teacherName = linkedTeacher?.teacher_name || "your teacher";
         setSuccess?.(
           t("auth.successConnected", { name: teacherName }) ||
             `You're all set! You're now connected to ${teacherName}.`,
@@ -200,9 +244,6 @@ export default function CompleteProfile({ user, setAppState, setView, setSuccess
           );
           setView?.("teacher-dashboard");
         }
-      } else if (role === "superadmin") {
-        setSuccess?.(t("messages.profileUpdatedSuccess") || "Profile updated successfully.");
-        setView?.("superadmin-dashboard");
       } else {
         setSuccess?.(t("messages.profileUpdatedSuccess") || "Profile updated successfully.");
         if (!updatedUser.approved) {

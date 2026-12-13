@@ -80,6 +80,6 @@ export function evaluateProfileGate(
 export function sanitizeNextPath(next: string | null | undefined): string | null {
   if (!next || typeof next !== "string") return null;
   const trimmed = next.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  if (!/^\/(?![/\\])[^\r\n\t\\]*$/.test(trimmed)) return null;
   return trimmed;
 }

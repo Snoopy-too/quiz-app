@@ -150,6 +150,51 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
     });
   }, [showOptions, showResults, timeLeft, questions, currentQuestionIndex, answers, expiredQuestions, assignmentId]);
 
+  const fetchOrderedAssignmentQuestions = async (assignmentData) => {
+    const questionOrder = assignmentData.question_order || [];
+    let { data: questionsData, error: questionsError } = await supabase.rpc(
+      "get_student_assignment_questions",
+      { p_assignment_id: assignmentData.id }
+    );
+
+    if (questionsError && (questionsError.code === "42883" || questionsError.code === "PGRST202")) {
+      if (questionOrder.length > 0) {
+        const fallback = await supabase
+          .from("questions")
+          .select("*")
+          .in("id", questionOrder);
+        questionsData = fallback.data;
+        questionsError = fallback.error;
+      } else {
+        questionsData = [];
+        questionsError = null;
+      }
+
+      if (!questionsError && (!questionsData || questionsData.length === 0) && assignmentData.quiz_id) {
+        const allFallback = await supabase
+          .from("questions")
+          .select("*")
+          .eq("quiz_id", assignmentData.quiz_id)
+          .order("order_index", { ascending: true });
+        questionsData = allFallback.data;
+        questionsError = allFallback.error;
+      }
+    }
+
+    if (questionsError) throw questionsError;
+
+    const rawQuestions = questionsData || [];
+    let sortedQuestions = questionOrder.length > 0
+      ? questionOrder.map(id => rawQuestions.find(q => q.id === id)).filter(Boolean)
+      : rawQuestions;
+
+    if (sortedQuestions.length === 0 && rawQuestions.length > 0) {
+      sortedQuestions = rawQuestions;
+    }
+
+    return sortedQuestions;
+  };
+
   const loadAssignment = async () => {
     setLoading(true);
     try {
@@ -198,35 +243,7 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
       }
 
       // Fetch questions in the stored order
-      const questionOrder = assignmentData.question_order || [];
-
-      const { data: questionsData, error: questionsError } = await supabase
-        .from("questions")
-        .select("*")
-        .in("id", questionOrder);
-
-      if (questionsError) throw questionsError;
-
-      // Sort questions according to stored order
-      let sortedQuestions = questionOrder
-        .map(id => questionsData.find(q => q.id === id))
-        .filter(Boolean);
-
-      // Fallback: If no questions found via ID list (maybe IDs changed or list is empty), 
-      // try fetching all questions for this quiz
-      if (sortedQuestions.length === 0) {
-        const { data: allQuestions, error: fallbackError } = await supabase
-          .from("questions")
-          .select("*")
-          .eq("quiz_id", assignmentData.quiz_id)
-          .order("order_index", { ascending: true });
-
-        if (!fallbackError && allQuestions?.length > 0) {
-          sortedQuestions = allQuestions;
-        } else if (fallbackError) {
-          console.error('[AssignedQuizTaking] Fallback fetch failed:', fallbackError);
-        }
-      }
+      const sortedQuestions = await fetchOrderedAssignmentQuestions(assignmentData);
 
       if (sortedQuestions.length === 0) {
         setError(t("assignedQuiz.noQuestions", "This quiz has no questions or you don't have permission to view them."));
@@ -294,27 +311,7 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
 
   const loadCompletedResults = async (assignmentData) => {
     // Load questions and answers for results view
-    const questionOrder = assignmentData.question_order || [];
-    const { data: questionsData } = await supabase
-      .from("questions")
-      .select("*")
-      .in("id", questionOrder);
-
-    let sortedQuestions = questionOrder
-      .map(id => questionsData?.find(q => q.id === id))
-      .filter(Boolean);
-
-    if (sortedQuestions.length === 0 && assignmentData.quiz_id) {
-      const { data: allQuestions } = await supabase
-        .from("questions")
-        .select("*")
-        .eq("quiz_id", assignmentData.quiz_id)
-        .order("order_index", { ascending: true });
-      if (allQuestions?.length > 0) {
-        sortedQuestions = allQuestions;
-      }
-    }
-
+    const sortedQuestions = await fetchOrderedAssignmentQuestions(assignmentData);
     setQuestions(sortedQuestions);
 
     const { data: existingAnswers } = await supabase
@@ -354,7 +351,6 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
     }
 
     const isSurvey = Boolean(quiz?.is_survey);
-    const isCorrect = isSurvey ? false : (question.options[optionIndex]?.is_correct || false);
 
     // Calculate time taken for this question
     // If strict timer, valid time taken is (TimeLimit - timeLeft)
@@ -362,41 +358,91 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
     const validTimeLeft = timeLeft === null ? 0 : timeLeft;
     const timeTaken = Math.max(0, timeLimit - validTimeLeft);
 
-    const points = !isSurvey && isCorrect ? (question.points || 100) : 0;
-
-    const newAnswer = {
-      optionIndex,
-      isCorrect,
-      timeTaken,
-      pointsEarned: points
-    };
-
     const previousAnswer = answers[questionId];
-    setAnswers(prev => ({ ...prev, [questionId]: newAnswer }));
+    const previousTimeLeft = timeLeft;
 
     // Stop the timer
     setTimeLeft(null);
 
-    // Save to database (upsert)
     try {
-      const { error: upsertError } = await supabase
-        .from("assignment_answers")
-        .upsert({
-          assignment_id: assignmentId,
-          question_id: questionId,
-          selected_option_index: optionIndex,
-          is_correct: isCorrect,
-          points_earned: points,
-          time_taken: timeTaken,
-          answered_at: new Date().toISOString()
-        }, {
-          onConflict: "assignment_id,question_id"
-        });
+      const { data: rpcResult, error: rpcError } = await supabase.rpc(
+        "submit_assignment_answer",
+        {
+          p_assignment_id: assignmentId,
+          p_question_id: questionId,
+          p_selected_option_index: optionIndex,
+          p_time_taken: timeTaken,
+        }
+      );
 
-      if (upsertError) throw upsertError;
+      if (rpcError) {
+        if (rpcError.code === "42883" || rpcError.code === "PGRST202") {
+          const isCorrect = isSurvey ? false : (question.options[optionIndex]?.is_correct || false);
+          const points = !isSurvey && isCorrect ? (question.points || 100) : 0;
+
+          const { error: upsertError } = await supabase
+            .from("assignment_answers")
+            .upsert({
+              assignment_id: assignmentId,
+              question_id: questionId,
+              selected_option_index: optionIndex,
+              is_correct: isCorrect,
+              points_earned: points,
+              time_taken: timeTaken,
+              answered_at: new Date().toISOString()
+            }, {
+              onConflict: "assignment_id,question_id"
+            });
+
+          if (upsertError) throw upsertError;
+
+          setAnswers(prev => ({
+            ...prev,
+            [questionId]: {
+              optionIndex,
+              isCorrect,
+              timeTaken,
+              pointsEarned: points,
+            }
+          }));
+          return;
+        }
+        throw rpcError;
+      }
+
+      const res = Array.isArray(rpcResult) ? rpcResult[0] : rpcResult;
+      const serverIsCorrect = isSurvey ? false : Boolean(res?.is_correct);
+      const serverPoints = isSurvey ? 0 : (typeof res?.points_earned === "number" ? res.points_earned : 0);
+
+      setAnswers(prev => ({
+        ...prev,
+        [questionId]: {
+          optionIndex,
+          isCorrect: serverIsCorrect,
+          timeTaken,
+          pointsEarned: serverPoints,
+        }
+      }));
+
+      if (!isSurvey && typeof res?.correct_option_index === "number") {
+        const correctIdx = res.correct_option_index;
+        setQuestions(prev =>
+          prev.map(q => {
+            if (q.id !== questionId || !Array.isArray(q.options)) return q;
+            if (q.options[correctIdx]?.is_correct === true) return q;
+            return {
+              ...q,
+              options: q.options.map((opt, idx) =>
+                idx === correctIdx ? { ...opt, is_correct: true } : opt
+              ),
+            };
+          })
+        );
+      }
     } catch (err) {
       console.error("Error saving answer:", err);
       submittingRef.current[questionId] = false;
+      setTimeLeft(previousTimeLeft);
       setAnswers(prev => {
         const next = { ...prev };
         if (previousAnswer) next[questionId] = previousAnswer;
@@ -449,39 +495,67 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
     setSubmitting(true);
     try {
       const isSurvey = Boolean(quiz?.is_survey);
-      // Calculate final score.
-      // Defensive: if pointsEarned is missing (e.g. from a legacy resume), derive
-      // it from isCorrect and the question's base points so the score is never 0
-      // for correctly answered questions.
-      const totalScore = isSurvey
-        ? 0
-        : Object.entries(answers).reduce((sum, [qId, a]) => {
-            if (typeof a.pointsEarned === 'number') return sum + a.pointsEarned;
-            // Fallback: look up the question's base points
-            if (a.isCorrect) {
-              const q = questions.find(q => q.id === qId);
-              return sum + (q?.points || 100);
-            }
-            return sum;
-          }, 0);
-      const correctAnswers = isSurvey
-        ? 0
-        : Object.values(answers).filter(a => a.isCorrect).length;
       const totalTime = startTime ? Math.floor((Date.now() - startTime.getTime()) / 1000) : 0;
 
-      // Update assignment as completed
-      const { error: updateError } = await supabase
-        .from("quiz_assignments")
-        .update({
-          status: "completed",
-          completed_at: new Date().toISOString(),
-          score: totalScore,
-          correct_answers: correctAnswers,
-          time_taken: totalTime
-        })
-        .eq("id", assignmentId);
+      let totalScore = 0;
+      let correctAnswers = 0;
+      let completedAt = new Date().toISOString();
 
-      if (updateError) throw updateError;
+      const { data: completeResult, error: completeError } = await supabase.rpc(
+        "complete_assignment",
+        { p_assignment_id: assignmentId, p_time_taken: totalTime }
+      );
+
+      if (completeError) {
+        if (completeError.code === "42883" || completeError.code === "PGRST202") {
+          // Legacy fallback when Part 1 RPC is not deployed yet
+          totalScore = isSurvey
+            ? 0
+            : Object.entries(answers).reduce((sum, [qId, a]) => {
+                if (typeof a.pointsEarned === 'number') return sum + a.pointsEarned;
+                if (a.isCorrect) {
+                  const q = questions.find(q => q.id === qId);
+                  return sum + (q?.points || 100);
+                }
+                return sum;
+              }, 0);
+          correctAnswers = isSurvey
+            ? 0
+            : Object.values(answers).filter(a => a.isCorrect).length;
+
+          const { error: updateError } = await supabase
+            .from("quiz_assignments")
+            .update({
+              status: "completed",
+              completed_at: completedAt,
+              score: totalScore,
+              correct_answers: correctAnswers,
+              time_taken: totalTime
+            })
+            .eq("id", assignmentId);
+
+          if (updateError) throw updateError;
+        } else {
+          throw completeError;
+        }
+      } else {
+        const res = Array.isArray(completeResult) ? completeResult[0] : completeResult;
+        totalScore = isSurvey ? 0 : (res?.score ?? 0);
+        correctAnswers = isSurvey ? 0 : (res?.correct_answers ?? 0);
+        completedAt = res?.completed_at || completedAt;
+
+        try {
+          const refreshedQuestions = await fetchOrderedAssignmentQuestions({
+            ...(assignment || {}),
+            id: assignmentId,
+          });
+          if (refreshedQuestions.length > 0) {
+            setQuestions(refreshedQuestions);
+          }
+        } catch (refreshErr) {
+          console.error("Error refreshing completed assignment questions:", refreshErr);
+        }
+      }
 
       try {
         sessionStorage.removeItem(`quizapp_expired_assignment_q_${assignmentId}`);
@@ -494,6 +568,7 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
         status: "completed",
         score: totalScore,
         correct_answers: correctAnswers,
+        completed_at: completedAt,
         time_taken: totalTime
       }));
 

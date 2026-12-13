@@ -14,20 +14,53 @@ export const sanitizeInput = (input) => {
 };
 
 /**
- * Sanitize HTML but allow safe tags for rich text
- * @param {string} html - The HTML to sanitize
- * @returns {string} - Sanitized HTML
+ * Sanitize an external HTTPS URL (or optionally a safe root-relative path).
+ * Rejects non-HTTPS protocols, protocol-relative paths, quotes, parentheses,
+ * backslashes, and control characters.
+ * @param {string} rawUrl - Raw URL string
+ * @param {Object} [options] - Sanitization options
+ * @param {boolean} [options.allowRelative=false] - Allow safe root-relative paths starting with '/'
+ * @returns {string} - Sanitized URL string or empty string if invalid
  */
-export const sanitizeHTML = (html) => {
-    if (typeof html !== 'string') return html;
+const hasDisallowedUrlChars = (value) => {
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) return true;
+        const ch = value[i];
+        if (ch === '"' || ch === "'" || ch === '(' || ch === ')' || ch === '\\') {
+            return true;
+        }
+    }
+    return false;
+};
 
-    // Remove dangerous tags and attributes
-    return html
-        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-        .replace(/on\w+="[^"]*"/g, '')
-        .replace(/on\w+='[^']*'/g, '')
-        .replace(/javascript:/gi, '')
-        .trim();
+export const sanitizeHttpsUrl = (rawUrl, { allowRelative = false } = {}) => {
+    if (typeof rawUrl !== 'string') return '';
+
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+
+    if (hasDisallowedUrlChars(trimmed)) return '';
+
+    if (allowRelative && trimmed.startsWith('/')) {
+        if (trimmed.startsWith('//') || /\s/.test(trimmed)) {
+            return '';
+        }
+        return trimmed;
+    }
+
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'https:' || !parsed.hostname) {
+            return '';
+        }
+        if (hasDisallowedUrlChars(parsed.href)) {
+            return '';
+        }
+        return parsed.href;
+    } catch {
+        return '';
+    }
 };
 
 /**

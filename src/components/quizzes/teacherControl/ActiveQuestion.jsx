@@ -5,7 +5,7 @@ import MediaDisplay from "./MediaDisplay";
 import AnswerOptionsGrid from "./AnswerOptionsGrid";
 import BombDevice from "../../common/BombDevice";
 import ExplosionAnimation from "../../common/ExplosionAnimation";
-import { TRACK_RING_ACCENT, TRACK_RING_BG } from "../../../theme/themeDefaults";
+import { TRACK_RING_ACCENT, TRACK_RING_BG, TRACK_RING_WARNING } from "../../../theme/themeDefaults";
 import { formatBombTime } from "../../../utils/defuseMode";
 import { buildAnswerShuffleMap } from "../../../utils/answerShuffle";
 
@@ -145,7 +145,7 @@ export default function ActiveQuestion({
                       cy="50"
                       r="45"
                       fill="none"
-                      stroke="#ca8a04"
+                      stroke={TRACK_RING_WARNING}
                       strokeWidth="8"
                       strokeLinecap="round"
                       strokeDasharray="283"

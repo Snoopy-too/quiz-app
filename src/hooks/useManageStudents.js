@@ -507,7 +507,7 @@ export default function useManageStudents(appState) {
 
       // RLS silently blocks updates — if data is empty, the policy rejected it
       if (!data || data.length === 0) {
-        throw new Error(t("manageStudents.permissionDenied") + " (RLS policy blocked the update. Run the fix-teacher-approval-policy.sql script in Supabase.)");
+        throw new Error(t("manageStudents.permissionDenied"));
       }
 
       console.log("Student approved successfully. Updated data:", data);
@@ -696,9 +696,8 @@ export default function useManageStudents(appState) {
         verified: true,
       };
 
-      // Use the temp client to insert the profile (as the new Student user)
-      // This works because the temp client is currently partially logged in as the new user
-      const { error: profileError } = await tempSupabase.from("users").upsert([profilePayload]);
+      // Insert the student profile using the authenticated teacher's JWT (required by guard_user_insert)
+      const { error: profileError } = await supabase.from("users").upsert([profilePayload]);
 
       if (profileError) {
         throw profileError;

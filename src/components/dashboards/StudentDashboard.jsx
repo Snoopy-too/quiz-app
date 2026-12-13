@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   ArrowRight,
@@ -26,16 +26,27 @@ import {
   Input,
   PageHeader,
   Skeleton,
+  Spinner,
   useToast,
 } from "../ui";
 import { useJoinQuiz } from "../../hooks/useJoinQuiz";
 import { useStudentDashboard } from "../../hooks/useStudentDashboard";
 import { GamePinSchema } from "../../schemas/dashboard";
+import { lazyWithRetry } from "../../utils/lazyWithRetry";
 import { clearActiveSession } from "../../utils/sessionPersistence";
-import CreateTeam from "../students/CreateTeam";
-import JoinTeam from "../students/JoinTeam";
-import StudentResults from "../students/StudentResults";
 import InstallAppBanner from "../common/InstallAppBanner";
+
+const CreateTeam = lazyWithRetry(() => import("../students/CreateTeam"));
+const JoinTeam = lazyWithRetry(() => import("../students/JoinTeam"));
+const StudentResults = lazyWithRetry(() => import("../students/StudentResults"));
+
+function StudentSubViewFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center">
+      <Spinner size="lg" />
+    </div>
+  );
+}
 
 export default function StudentDashboard({
   appState,
@@ -139,43 +150,49 @@ export default function StudentDashboard({
 
   if (subView === "create-team") {
     return (
-      <CreateTeam
-        appState={appState}
-        setView={setView}
-        error={error}
-        setError={setError}
-        onBack={() => {
-          setSubView("dashboard");
-          setError?.(null);
-        }}
-        isApproved={isApproved}
-      />
+      <Suspense fallback={<StudentSubViewFallback />}>
+        <CreateTeam
+          appState={appState}
+          setView={setView}
+          error={error}
+          setError={setError}
+          onBack={() => {
+            setSubView("dashboard");
+            setError?.(null);
+          }}
+          isApproved={isApproved}
+        />
+      </Suspense>
     );
   }
 
   if (subView === "results") {
     return (
-      <StudentResults
-        appState={appState}
-        onBack={() => {
-          setSubView("dashboard");
-          setError?.(null);
-        }}
-      />
+      <Suspense fallback={<StudentSubViewFallback />}>
+        <StudentResults
+          appState={appState}
+          onBack={() => {
+            setSubView("dashboard");
+            setError?.(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (joinQuiz.showJoinTeamByCode && joinQuiz.teamModeSession) {
     return (
-      <JoinTeam
-        appState={appState}
-        setView={setView}
-        session={joinQuiz.teamModeSession}
-        onBack={() => {
-          joinQuiz.setShowJoinTeamByCode(false);
-          joinQuiz.setShowTeamModeOptions(true);
-        }}
-      />
+      <Suspense fallback={<StudentSubViewFallback />}>
+        <JoinTeam
+          appState={appState}
+          setView={setView}
+          session={joinQuiz.teamModeSession}
+          onBack={() => {
+            joinQuiz.setShowJoinTeamByCode(false);
+            joinQuiz.setShowTeamModeOptions(true);
+          }}
+        />
+      </Suspense>
     );
   }
 

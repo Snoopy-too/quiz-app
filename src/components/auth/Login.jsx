@@ -73,6 +73,7 @@ export default function Login({
             return;
           }
           if (!profile.verified) {
+            await supabase.auth.signOut();
             setErrorMsg(t("auth.verifyEmailPrompt") || "Please verify your email to continue.");
             setLoading(false);
             return;
@@ -169,6 +170,7 @@ export default function Login({
           return;
         }
         if (!profile?.verified) {
+          await supabase.auth.signOut();
           setErrorMsg(t("auth.verifyEmailPrompt") || "Please verify your email to continue.");
           return;
         }

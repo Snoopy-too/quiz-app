@@ -6,6 +6,10 @@ import { registrationSchema } from "../../schemas/auth";
 import AuthLayout, { PasswordToggleInput } from "./AuthLayout";
 import { Button, Field, Icon, Input, Select } from "../ui";
 
+function isRpcMissingError(error) {
+  return error?.code === "42883" || error?.code === "PGRST202";
+}
+
 function readTeacherCodeParam() {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -74,36 +78,16 @@ export default function Register({ setView, error, setError, success, setSuccess
 
     setSubmitting(true);
     try {
-      const emailToCheck = formData.email.trim().toLowerCase();
-
-      const { data: existingUser, error: checkError } = await supabase
-        .from("users")
-        .select("id, email, role, verified")
-        .eq("email", emailToCheck)
-        .maybeSingle();
-
-      if (checkError && checkError.code !== "PGRST116") {
-        setError(
-          t("errors.verifyEmailAvailability") ||
-            "Unable to verify email availability. Please try again.",
-        );
-        return;
-      }
-
-      if (existingUser) {
-        setError(
-          t("errors.emailAlreadyRegistered") ||
-            "This email is already registered. Please login instead or use a different email.",
-        );
-        return;
-      }
+      const normalizedEmail = formData.email.trim().toLowerCase();
 
       let teacherId = null;
       let teacherCodeToSave = null;
       let cleanedTeacherInvite = null;
+      let resolvedSchoolId = null;
 
       if (formData.role === "student") {
-        if (!formData.studentId.trim()) {
+        const trimmedStudentId = formData.studentId.trim();
+        if (!trimmedStudentId) {
           setError(t("errors.studentIdRequired") || "Student number is required.");
           return;
         }
@@ -116,16 +100,39 @@ export default function Register({ setView, error, setError, success, setSuccess
         const cleanCode = formData.teacherCode.replace(/-/g, "").toUpperCase();
         cleanedTeacherInvite = cleanCode;
 
-        const { data: teacher, error: teacherError } = await supabase
-          .from("users")
-          .select("id, name, teacher_code, school_id")
-          .eq("teacher_code", cleanCode)
-          .eq("role", "teacher")
-          .maybeSingle();
+        let teacher = null;
+        const { data: rpcTeachers, error: rpcTeacherError } = await supabase.rpc(
+          "validate_teacher_invite_code",
+          { p_code: cleanCode },
+        );
 
-        if (teacherError) {
-          setError(`Database error: ${teacherError.message}`);
-          return;
+        if (rpcTeacherError) {
+          if (!isRpcMissingError(rpcTeacherError)) {
+            setError(`Database error: ${rpcTeacherError.message}`);
+            return;
+          }
+          const { data: fallbackTeacher, error: fallbackTeacherError } = await supabase
+            .from("users")
+            .select("id, name, teacher_code, school_id")
+            .eq("teacher_code", cleanCode)
+            .eq("role", "teacher")
+            .maybeSingle();
+
+          if (fallbackTeacherError) {
+            setError(`Database error: ${fallbackTeacherError.message}`);
+            return;
+          }
+          if (fallbackTeacher) {
+            teacher = {
+              teacher_id: fallbackTeacher.id,
+              teacher_name: fallbackTeacher.name,
+              school_id: fallbackTeacher.school_id,
+            };
+          }
+        } else if (Array.isArray(rpcTeachers) && rpcTeachers.length > 0) {
+          teacher = rpcTeachers[0];
+        } else if (rpcTeachers && !Array.isArray(rpcTeachers)) {
+          teacher = rpcTeachers;
         }
 
         if (!teacher) {
@@ -136,20 +143,37 @@ export default function Register({ setView, error, setError, success, setSuccess
           return;
         }
 
-        teacherId = teacher.id;
+        teacherId = teacher.teacher_id;
+        resolvedSchoolId = teacher.school_id || null;
 
-        const { data: existingStudents } = await supabase
-          .from("users")
-          .select("id, email")
-          .eq("student_id", formData.studentId.trim())
-          .eq("teacher_id", teacher.id)
-          .limit(1);
+        let studentIdExists = false;
+        const { data: existsData, error: existsError } = await supabase.rpc(
+          "check_student_id_exists",
+          {
+            p_teacher_id: teacherId,
+            p_student_id: trimmedStudentId,
+          },
+        );
 
-        if (existingStudents && existingStudents.length > 0) {
-          const matchedEmail = existingStudents[0].email;
+        if (existsError) {
+          if (!isRpcMissingError(existsError)) {
+            setError(`Database error: ${existsError.message}`);
+            return;
+          }
+          const { data: existingStudents } = await supabase
+            .from("users")
+            .select("id")
+            .eq("student_id", trimmedStudentId)
+            .eq("teacher_id", teacherId)
+            .limit(1);
+          studentIdExists = Boolean(existingStudents && existingStudents.length > 0);
+        } else {
+          studentIdExists = Boolean(existsData);
+        }
+
+        if (studentIdExists) {
           setError(
-            t("errors.studentAlreadyRegistered", { email: matchedEmail }) ||
-              `You have already successfully registered with the email ${matchedEmail}. Please wait for your teacher to approve your account.`,
+            "This student number is already registered with this teacher. Please wait for your teacher to approve your account or contact your teacher.",
           );
           return;
         }
@@ -160,34 +184,55 @@ export default function Register({ setView, error, setError, success, setSuccess
           setError(t("errors.selectSchool") || "Please select a school.");
           return;
         }
-        let codeExists = true;
-        while (codeExists) {
-          teacherCodeToSave = generateTeacherCode();
-          const { data: existing } = await supabase
-            .from("users")
-            .select("id")
-            .eq("teacher_code", teacherCodeToSave)
-            .maybeSingle();
-          codeExists = !!existing;
-        }
-      }
-
-      let resolvedSchoolId = null;
-      if (formData.role === "student" && teacherId) {
-        const { data: teacherData } = await supabase
-          .from("users")
-          .select("school_id")
-          .eq("id", teacherId)
-          .single();
-        resolvedSchoolId = teacherData?.school_id || null;
-      } else if (formData.role === "teacher") {
         resolvedSchoolId = formData.school_id || null;
+
+        let codeAvailable = false;
+        let attempts = 0;
+        while (!codeAvailable && attempts < 10) {
+          attempts += 1;
+          const candidate = generateTeacherCode();
+          const { data: isAvailable, error: availError } = await supabase.rpc(
+            "is_teacher_code_available",
+            { p_code: candidate },
+          );
+
+          if (availError) {
+            if (!isRpcMissingError(availError)) {
+              setError(`Database error: ${availError.message}`);
+              return;
+            }
+            const { data: existing, error: fallbackCodeError } = await supabase
+              .from("users")
+              .select("id")
+              .eq("teacher_code", candidate)
+              .maybeSingle();
+            if (fallbackCodeError) {
+              setError(`Database error: ${fallbackCodeError.message}`);
+              return;
+            }
+            codeAvailable = !existing;
+          } else {
+            codeAvailable = Boolean(isAvailable);
+          }
+
+          if (codeAvailable) {
+            teacherCodeToSave = candidate;
+          }
+        }
+
+        if (!teacherCodeToSave) {
+          setError(
+            t("errors.unableToGenerateTeacherCodeLater") ||
+              "Unable to generate a teacher code. Please try again later.",
+          );
+          return;
+        }
       }
 
       sessionStorage.setItem("quizapp_registration_in_progress", "true");
 
       const { data: authData, error: authError } = await supabase.auth.signUp({
-        email: formData.email.trim().toLowerCase(),
+        email: normalizedEmail,
         password: formData.password,
         options: {
           data: {
@@ -231,7 +276,7 @@ export default function Register({ setView, error, setError, success, setSuccess
       const profileData = {
         id: authData.user.id,
         name: formData.name,
-        email: formData.email.trim().toLowerCase(),
+        email: normalizedEmail,
         role: formData.role,
         student_id: isStudent ? formData.studentId.trim() : null,
         teacher_id: teacherId,
@@ -267,7 +312,7 @@ export default function Register({ setView, error, setError, success, setSuccess
       await supabase.auth.signOut();
       sessionStorage.removeItem("quizapp_registration_in_progress");
 
-      sessionStorage.setItem("quizapp_registered_email", formData.email.trim().toLowerCase());
+      sessionStorage.setItem("quizapp_registered_email", normalizedEmail);
 
       if (formData.role === "student") {
         setView("registration-success");

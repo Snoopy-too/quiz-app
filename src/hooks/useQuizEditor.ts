@@ -31,6 +31,7 @@ import {
   validateQuestionForEditor,
 } from "../schemas/quiz";
 import { parseKahootCSV } from "../utils/csvQuizParser";
+import type { LegacyNavData } from "../routes/legacyNavigation";
 import { uploadGIF, uploadImage, uploadVideo } from "../utils/mediaUpload";
 import { validateFileUpload } from "../utils/sanitize";
 
@@ -41,7 +42,7 @@ export type SaveStatus = "idle" | "saving" | "saved" | "unsaved" | "offline";
 export interface UseQuizEditorOptions {
   quizId?: string;
   teacherId?: string | null;
-  setView?: (view: string, data?: unknown) => void;
+  setView?: (view: string, data?: LegacyNavData) => void;
 }
 
 const DEFAULT_METADATA: EditorQuizMetadata = {

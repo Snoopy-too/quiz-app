@@ -33,145 +33,127 @@ export default function StudentResults({ appState, onBack }) {
   const [loadingDetails, setLoadingDetails] = useState(false);
 
   useEffect(() => {
-    fetchResults();
-  }, [appState.currentUser]);
+    if (appState.currentUser?.id) {
+      fetchResults();
+    } else {
+      setLoading(false);
+    }
+  }, [appState.currentUser?.id]);
 
   const fetchResults = async () => {
     try {
       setLoading(true);
+      const userId = appState.currentUser.id;
+      const getQuestionCount = (q) =>
+        Array.isArray(q) ? (typeof q[0]?.count === "number" ? q[0].count : q.length) : 0;
 
-      // Fetch all quiz sessions the student participated in
-      const { data: participantData, error: participantError } = await supabase
-        .from("session_participants")
-        .select(`
-          id,
-          score,
-          joined_at,
-          session_id,
-          quiz_sessions (
+      // Fetch participated sessions (with embedded answer correctness & question count)
+      // and completed assignments in parallel — zero N+1 queries
+      const [
+        { data: participantData, error: participantError },
+        { data: assignmentData, error: assignmentError },
+      ] = await Promise.all([
+        supabase
+          .from("session_participants")
+          .select(`
             id,
-            pin,
-            status,
-            created_at,
-            quiz_id,
+            score,
+            joined_at,
+            session_id,
+            quiz_answers ( is_correct ),
+            quiz_sessions (
+              id,
+              pin,
+              status,
+              created_at,
+              quiz_id,
+              quizzes (
+                id,
+                title,
+                is_course_material,
+                is_survey,
+                questions ( count )
+              )
+            )
+          `)
+          .eq("user_id", userId)
+          .order("joined_at", { ascending: false }),
+        supabase
+          .from("quiz_assignments")
+          .select(`
+            id,
+            score,
+            completed_at,
+            correct_answers,
+            total_questions,
             quizzes (
               id,
               title,
               is_course_material,
               is_survey,
-              questions ( id )
+              questions ( count )
             )
-          )
-        `)
-        .eq("user_id", appState.currentUser.id)
-        .order("joined_at", { ascending: false });
+          `)
+          .eq("student_id", userId)
+          .eq("status", "completed")
+          .order("completed_at", { ascending: false }),
+      ]);
 
       if (participantError) throw participantError;
+      if (assignmentError) throw assignmentError;
 
       // Filter out cancelled sessions and surveys - only show completed quizzes
-      const completedParticipantData = participantData.filter(
+      const completedParticipantData = (participantData || []).filter(
         p => p.quiz_sessions?.status === 'completed' && !p.quiz_sessions?.quizzes?.is_survey
       );
 
-      // For each session, fetch the answers
-      const sessionHistory = await Promise.all(
-        completedParticipantData.map(async (participant) => {
-          const { data: answers, error: answersError } = await supabase
-            .from("quiz_answers")
-            .select("*")
-            .eq("participant_id", participant.id);
+      const sessionHistory = completedParticipantData.map((participant) => {
+        const answers = participant.quiz_answers || [];
+        const qCount = getQuestionCount(participant.quiz_sessions?.quizzes?.questions);
+        const totalQuestions = qCount || answers.length;
+        const correctAnswers = answers.filter((a) => a.is_correct).length;
+        const accuracy = totalQuestions > 0 ? (correctAnswers / totalQuestions) * 100 : 0;
+        const isCourseMaterial = participant.quiz_sessions?.quizzes?.is_course_material !== false;
 
-          if (answersError) {
-            console.error("Error fetching session answers:", answersError);
-            return null;
-          }
+        return {
+          source: 'session',
+          id: participant.id,
+          sessionId: participant.session_id,
+          quizId: participant.quiz_sessions?.quizzes?.id,
+          quizTitle: participant.quiz_sessions?.quizzes?.title || "Unknown Quiz",
+          score: participant.score,
+          dateTaken: participant.joined_at,
+          totalQuestions,
+          correctAnswers,
+          accuracy,
+          isCourseMaterial,
+        };
+      });
 
-          const totalQuestions =
-            participant.quiz_sessions?.quizzes?.questions?.length || answers.length;
-          const correctAnswers = answers.filter((a) => a.is_correct).length;
-          const accuracy = totalQuestions > 0 ? (correctAnswers / totalQuestions) * 100 : 0;
-          const isCourseMaterial = participant.quiz_sessions?.quizzes?.is_course_material !== false;
-
-          return {
-            source: 'session',
-            id: participant.id,
-            quizId: participant.quiz_sessions?.quizzes?.id,
-            quizTitle: participant.quiz_sessions?.quizzes?.title || "Unknown Quiz",
-            score: participant.score,
-            dateTaken: participant.joined_at,
-            totalQuestions,
-            correctAnswers,
-            accuracy,
-            isCourseMaterial,
-          };
-        })
-      );
-
-      // Fetch completed assignments
-      const { data: assignmentData, error: assignmentError } = await supabase
-        .from("quiz_assignments")
-        .select(`
-          id,
-          score,
-          completed_at,
-          correct_answers,
-          total_questions,
-          quizzes (
-            id,
-            title,
-            is_course_material,
-            is_survey,
-            questions ( id )
-          )
-        `)
-        .eq("student_id", appState.currentUser.id)
-        .eq("status", "completed")
-        .order("completed_at", { ascending: false });
-
-      if (assignmentError) throw assignmentError;
-
-      const filteredAssignmentData = assignmentData.filter(
+      const filteredAssignmentData = (assignmentData || []).filter(
         a => !a.quizzes?.is_survey
       );
 
-      const assignmentHistory = await Promise.all(
-        filteredAssignmentData.map(async (assignment) => {
-          // We need total questions count, falling back to answer count if needed
-          const { count, error: countError } = await supabase
-            .from("assignment_answers")
-            .select("*", { count: "exact", head: true })
-            .eq("assignment_id", assignment.id);
+      const assignmentHistory = filteredAssignmentData.map((assignment) => {
+        const qCount = getQuestionCount(assignment.quizzes?.questions);
+        const totalQuestions = assignment.total_questions || qCount || 0;
+        const correctAnswers = assignment.correct_answers || 0;
+        const accuracy = totalQuestions > 0 ? (correctAnswers / totalQuestions) * 100 : 0;
+        const isCourseMaterial = assignment.quizzes?.is_course_material !== false;
 
-          if (countError) {
-            console.error("Error fetching assignment answer count:", countError);
-            return null;
-          }
-
-          const totalQuestions =
-            assignment.total_questions ||
-            assignment.quizzes?.questions?.length ||
-            count ||
-            0;
-          // assignment.correct_answers is stored, but fallback to calculating from answers if needed? 
-          // Relied on stored correct_answers for simplicity as per AssignedQuizTaking implementation
-          const correctAnswers = assignment.correct_answers || 0;
-          const accuracy = totalQuestions > 0 ? (correctAnswers / totalQuestions) * 100 : 0;
-          const isCourseMaterial = assignment.quizzes?.is_course_material !== false;
-
-          return {
-            source: 'assignment',
-            id: assignment.id,
-            quizId: assignment.quizzes?.id,
-            quizTitle: assignment.quizzes?.title || "Unknown Assignment",
-            score: assignment.score,
-            dateTaken: assignment.completed_at,
-            totalQuestions,
-            correctAnswers,
-            accuracy,
-            isCourseMaterial,
-          };
-        })
-      );
+        return {
+          source: 'assignment',
+          id: assignment.id,
+          quizId: assignment.quizzes?.id,
+          quizTitle: assignment.quizzes?.title || "Unknown Assignment",
+          score: assignment.score,
+          dateTaken: assignment.completed_at,
+          totalQuestions,
+          correctAnswers,
+          accuracy,
+          isCourseMaterial,
+        };
+      });
 
       const validHistory = [...sessionHistory, ...assignmentHistory]
         .filter((h) => h !== null)
@@ -250,36 +232,50 @@ export default function StudentResults({ appState, onBack }) {
     try {
       setLoadingDetails(true);
 
-      // 1. Fetch questions for this quiz
-      // We need to fetch questions for the quizId.
-      const { data: questions, error: questionsError } = await supabase
-        .from('questions')
-        .select('*')
-        .eq('quiz_id', quiz.quizId)
-        .order('order_index', { ascending: true }); // Assuming order_index exists
+      // 1 & 2. Fetch questions and answers in parallel
+      const fetchQuestions = async () => {
+        if (quiz.source === 'assignment') {
+          const { data, error } = await supabase.rpc('get_student_assignment_questions', {
+            p_assignment_id: quiz.id,
+          });
+          if (!error) return data || [];
+          if (error.code !== '42883' && error.code !== 'PGRST202') throw error;
+        } else if (quiz.sessionId) {
+          const { data, error } = await supabase.rpc('get_student_session_questions', {
+            p_session_id: quiz.sessionId,
+          });
+          if (!error) return data || [];
+          if (error.code !== '42883' && error.code !== 'PGRST202') throw error;
+        }
 
-      if (questionsError) throw questionsError;
-
-      // 2. Fetch answers based on type
-      let answers = [];
-      if (quiz.source === 'assignment') {
-        const { data: assignmentAnswers, error: ansError } = await supabase
-          .from('assignment_answers')
+        const { data, error } = await supabase
+          .from('questions')
           .select('*')
-          .eq('assignment_id', quiz.id); // quiz.id is the assignment id
+          .eq('quiz_id', quiz.quizId)
+          .order('order_index', { ascending: true });
 
-        if (ansError) throw ansError;
-        answers = assignmentAnswers;
-      } else {
-        // source === 'session'
-        const { data: sessionAnswers, error: ansError } = await supabase
+        if (error) throw error;
+        return data || [];
+      };
+
+      const fetchAnswers = async () => {
+        if (quiz.source === 'assignment') {
+          const { data, error } = await supabase
+            .from('assignment_answers')
+            .select('*')
+            .eq('assignment_id', quiz.id);
+          if (error) throw error;
+          return data || [];
+        }
+        const { data, error } = await supabase
           .from('quiz_answers')
           .select('*')
-          .eq('participant_id', quiz.id); // quiz.id is the participant id
+          .eq('participant_id', quiz.id);
+        if (error) throw error;
+        return data || [];
+      };
 
-        if (ansError) throw ansError;
-        answers = sessionAnswers;
-      }
+      const [questions, answers] = await Promise.all([fetchQuestions(), fetchAnswers()]);
 
       // 3. Merge data
       const details = questions.map((question, index) => {

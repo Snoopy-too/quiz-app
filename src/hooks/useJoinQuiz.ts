@@ -99,10 +99,19 @@ export function useJoinQuiz({ userId, isApproved, onSuccess, onError }: UseJoinQ
       reportError(null);
 
       try {
-        const { data: sessions, error: sessionError } = await supabase
-          .from("quiz_sessions")
-          .select("*")
-          .eq("pin", pin);
+        let { data: sessions, error: sessionError } = await supabase.rpc(
+          "lookup_session_by_pin",
+          { p_pin: pin },
+        );
+
+        if (sessionError && (sessionError.code === "42883" || sessionError.code === "PGRST202")) {
+          const fallback = await supabase
+            .from("quiz_sessions")
+            .select("*")
+            .eq("pin", pin);
+          sessions = fallback.data;
+          sessionError = fallback.error;
+        }
 
         if (sessionError) {
           if (sessionError.code === "42501" || sessionError.message?.includes("policy")) {

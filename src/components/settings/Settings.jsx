@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from "react";
 import { supabase } from "../../supabaseClient";
-import { User, Lock, Camera, Save, Check } from "lucide-react";
+import { User, Lock, Camera, Save } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import AvatarThumbnail from "./AvatarThumbnail";
+import { sanitizeHttpsUrl } from "../../utils/sanitize";
 
 const AVATAR_CATEGORIES = [
   { id: "all", label: "All" },
@@ -173,11 +174,24 @@ export default function Settings({ setView, appState, setAppState }) {
     setMessage({ type: "", text: "" });
 
     try {
+      const rawAvatarUrl = (profileForm.avatar_url || "").trim();
+      let safeAvatarUrl = "";
+      if (rawAvatarUrl) {
+        safeAvatarUrl = sanitizeHttpsUrl(rawAvatarUrl);
+        if (!safeAvatarUrl) {
+          setMessage({
+            type: "error",
+            text: t("settings.invalidAvatarUrl", "Please enter a valid HTTPS avatar URL.")
+          });
+          return;
+        }
+      }
+
       const { error } = await supabase
         .from("users")
         .update({
           name: profileForm.name,
-          avatar_url: profileForm.avatar_url
+          avatar_url: safeAvatarUrl
         })
         .eq("id", appState.currentUser.id);
 
@@ -189,10 +203,11 @@ export default function Settings({ setView, appState, setAppState }) {
         currentUser: {
           ...prev.currentUser,
           name: profileForm.name,
-          avatar_url: profileForm.avatar_url
+          avatar_url: safeAvatarUrl
         }
       }));
 
+      setProfileForm((prev) => ({ ...prev, avatar_url: safeAvatarUrl }));
       setMessage({ type: "success", text: t("settings.profileUpdated") });
     } catch (error) {
       setMessage({ type: "error", text: error.message });
@@ -206,19 +221,44 @@ export default function Settings({ setView, appState, setAppState }) {
     setLoading(true);
     setMessage({ type: "", text: "" });
 
+    if (!passwordForm.currentPassword) {
+      setMessage({
+        type: "error",
+        text: t("settings.currentPasswordRequired", "Please enter your current password.")
+      });
+      setLoading(false);
+      return;
+    }
+
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
       setMessage({ type: "error", text: t("settings.passwordsDoNotMatch") });
       setLoading(false);
       return;
     }
 
-    if (passwordForm.newPassword.length < 6) {
-      setMessage({ type: "error", text: t("settings.passwordTooShort") });
+    if (passwordForm.newPassword.length < 8) {
+      setMessage({
+        type: "error",
+        text: t("settings.passwordMinLength", "Password must be at least 8 characters!")
+      });
       setLoading(false);
       return;
     }
 
     try {
+      if (!appState.currentUser?.email) {
+        throw new Error("Unable to verify account email.");
+      }
+
+      const { error: verifyError } = await supabase.auth.signInWithPassword({
+        email: appState.currentUser.email,
+        password: passwordForm.currentPassword
+      });
+
+      if (verifyError) {
+        throw new Error(t("settings.invalidCurrentPassword", "Current password is incorrect."));
+      }
+
       // Update password in Supabase Auth
       const { error } = await supabase.auth.updateUser({
         password: passwordForm.newPassword
@@ -388,10 +428,10 @@ export default function Settings({ setView, appState, setAppState }) {
                         onChange={(e) => setProfileForm({ ...profileForm, avatar_url: e.target.value })}
                         className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent"
                       />
-                      {profileForm.avatar_url && (
+                      {sanitizeHttpsUrl(profileForm.avatar_url) && (
                         <div className="w-10 h-10 rounded-full overflow-hidden border border-gray-300 flex-shrink-0 bg-gray-100 flex items-center justify-center">
                           <img
-                            src={profileForm.avatar_url}
+                            src={sanitizeHttpsUrl(profileForm.avatar_url)}
                             alt="Avatar preview"
                             className="w-full h-full object-cover"
                             onError={(e) => {
@@ -426,8 +466,27 @@ export default function Settings({ setView, appState, setAppState }) {
               <form onSubmit={handleChangePassword} className="p-4 md:p-6 space-y-4 md:space-y-6">
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-4">
                   <p className="text-sm text-blue-800">
-                    <strong>{t("common.note")}:</strong> {t("settings.passwordNote")}
+                    <strong>{t("common.note")}:</strong>{" "}
+                    {t(
+                      "settings.currentPasswordNote",
+                      "For your security, verify your current password before setting a new password (minimum 8 characters)."
+                    )}
                   </p>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    {t("settings.currentPassword", "Current Password")}
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={passwordForm.currentPassword}
+                    onChange={(e) => setPasswordForm({ ...passwordForm, currentPassword: e.target.value })}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent"
+                    placeholder={t("settings.currentPasswordPlaceholder", "Enter your current password")}
+                  />
                 </div>
 
                 <div>
@@ -437,11 +496,12 @@ export default function Settings({ setView, appState, setAppState }) {
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
+                    autoComplete="new-password"
                     value={passwordForm.newPassword}
                     onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })}
                     className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent"
-                    placeholder={t("settings.newPasswordPlaceholder")}
+                    placeholder={t("settings.newPasswordMin8Placeholder", "At least 8 characters")}
                   />
                 </div>
 
@@ -452,7 +512,8 @@ export default function Settings({ setView, appState, setAppState }) {
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
+                    autoComplete="new-password"
                     value={passwordForm.confirmPassword}
                     onChange={(e) => setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })}
                     className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent"

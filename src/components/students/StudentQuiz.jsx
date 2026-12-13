@@ -17,6 +17,7 @@ import {
   DEFAULT_THEME_PRIMARY,
   DEFAULT_THEME_TEXT_COLOR,
   TRACK_RING_BG,
+  TRACK_RING_WARNING,
 } from "../../theme/themeDefaults";
 
 export default function StudentQuiz({ sessionId, appState, setView }) {
@@ -67,7 +68,7 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
     if (sessionId && appState.currentUser?.id) {
       joinSession();
     }
-  }, [sessionId, appState.currentUser]);
+  }, [sessionId, appState.currentUser?.id]);
 
   // Synchronize current question whenever session status, question index, or questions list changes
   // This centralizes the logic and makes it robust against race conditions
@@ -177,6 +178,56 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
 
     checkExistingAnswer();
   }, [currentQuestion?.id, participant?.id]);
+
+  const patchQuestionCorrectOption = (questionId, correctIdx) => {
+    if (typeof correctIdx !== "number") return;
+    const applyPatch = (q) => {
+      if (!q || q.id !== questionId || !Array.isArray(q.options)) return q;
+      if (q.options[correctIdx]?.is_correct === true) return q;
+      return {
+        ...q,
+        options: q.options.map((opt, idx) =>
+          idx === correctIdx ? { ...opt, is_correct: true } : opt
+        ),
+      };
+    };
+    setQuestions((prev) => prev.map(applyPatch));
+    setCurrentQuestion((prev) => applyPatch(prev));
+  };
+
+  // Reveal correct answer on showing_results if not already populated (timeout / no-answer / rejoin)
+  useEffect(() => {
+    if (
+      session?.status !== "showing_results" ||
+      !currentQuestion ||
+      quiz?.is_survey
+    ) {
+      return;
+    }
+
+    const alreadyRevealed = currentQuestion.options?.some((opt) => opt?.is_correct === true);
+    if (alreadyRevealed) return;
+
+    let cancelled = false;
+    const fetchCorrectAnswer = async () => {
+      try {
+        const { data: correctIdx, error: answerErr } = await supabase.rpc(
+          "get_session_question_answer",
+          { p_session_id: sessionId, p_question_id: currentQuestion.id }
+        );
+        if (!cancelled && !answerErr && typeof correctIdx === "number") {
+          patchQuestionCorrectOption(currentQuestion.id, correctIdx);
+        }
+      } catch (err) {
+        console.error("[StudentQuiz] Error fetching question answer:", err);
+      }
+    };
+
+    fetchCorrectAnswer();
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.status, currentQuestion?.id, quiz?.is_survey, sessionId]);
 
   // Keep sessionRef in sync for accurate logging in poll callbacks
   useEffect(() => {
@@ -340,25 +391,6 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
       console.log('[StudentQuiz] Quiz loaded:', quizData.title);
       setQuiz(quizData);
 
-      // Load questions
-      const { data: questionsData, error: questionsError } = await supabase
-        .from("questions")
-        .select("*")
-        .eq("quiz_id", session.quiz_id)
-        .order("order_index", { ascending: true });
-
-      if (questionsError) throw questionsError;
-
-      // If session has a question_order, use it to reorder questions
-      let orderedQuestions = questionsData;
-      if (session.question_order) {
-        orderedQuestions = session.question_order
-          .map(id => questionsData.find(q => q.id === id))
-          .filter(Boolean);
-      }
-
-      setQuestions(orderedQuestions);
-
       // Check if already a participant
       const { data: existingParticipant, error: checkParticipantError } = await supabase
         .from("session_participants")
@@ -370,8 +402,6 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
       if (checkParticipantError) {
         console.error('[StudentQuiz] Error checking participant:', checkParticipantError);
       }
-
-      let activeParticipant = existingParticipant;
 
       if (existingParticipant) {
         setParticipant(existingParticipant);
@@ -391,8 +421,35 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
 
         if (participantError) throw participantError;
         setParticipant(newParticipant);
-        activeParticipant = newParticipant;
       }
+
+      // Load questions after participant exists (RPC & RLS require participant row)
+      let { data: questionsData, error: questionsError } = await supabase.rpc(
+        "get_student_session_questions",
+        { p_session_id: sessionId }
+      );
+
+      if (questionsError && (questionsError.code === "42883" || questionsError.code === "PGRST202")) {
+        const fallback = await supabase
+          .from("questions")
+          .select("*")
+          .eq("quiz_id", session.quiz_id)
+          .order("order_index", { ascending: true });
+        questionsData = fallback.data;
+        questionsError = fallback.error;
+      }
+
+      if (questionsError) throw questionsError;
+
+      // If session has a question_order, use it to reorder questions
+      let orderedQuestions = questionsData || [];
+      if (session.question_order) {
+        orderedQuestions = session.question_order
+          .map(id => orderedQuestions.find(q => q.id === id))
+          .filter(Boolean);
+      }
+
+      setQuestions(orderedQuestions);
 
       // Load theme after participant exists (RLS requires participant row)
       if (quizData.theme_id) {
@@ -574,7 +631,6 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
     }
 
     setSelectedOption(optionIndex);
-    setHasAnswered(true);
 
     try {
       // If answers are randomized, map the shuffled index back to the original
@@ -585,50 +641,79 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
       }
 
       const isSurvey = Boolean(quiz?.is_survey);
-      const isCorrect = isSurvey ? false : Boolean(currentQuestion.options[originalIndex]?.is_correct);
-      setWasCorrect(isCorrect);
+      const timeTaken = Math.max(0, (currentQuestion.time_limit || 30) - timeRemaining);
 
-      // Calculate points based on time remaining
-      const timeBonus = Math.floor((timeRemaining / currentQuestion.time_limit) * currentQuestion.points);
-      const points = !isSurvey && isCorrect ? currentQuestion.points + timeBonus : 0;
-      setPointsEarned(points);
-
-      // Submit answer.
-      // NOTE: is_correct and points_earned are now validated/overridden server-side
-      // by the trg_validate_answer trigger, but we still send client-computed values
-      // for backward compatibility if the migration hasn't been run yet.
-      const { error: answerError } = await supabase.from("quiz_answers").insert([
+      const { data: rpcResult, error: rpcError } = await supabase.rpc(
+        "submit_live_answer",
         {
-          session_id: sessionId,
-          participant_id: participant.id,
-          question_id: currentQuestion.id,
-          selected_option_index: originalIndex,
-          is_correct: isCorrect,
-          points_earned: points,
-          time_taken: currentQuestion.time_limit - timeRemaining,
-        },
-      ]);
-
-      if (answerError) throw answerError;
-
-      if (!isSurvey && points > 0) {
-        // Atomic score increment via SECURITY DEFINER RPC (validates caller,
-        // session status, and delta bounds server-side).
-        const { data: newScore, error: rpcError } = await supabase.rpc(
-          'increment_participant_score',
-          { p_participant_id: participant.id, p_delta: points }
-        );
-
-        if (rpcError) {
-          // The RPC is SECURITY DEFINER so it should always succeed if deployed.
-          // Direct .update() fallback is intentionally removed — it's blocked by
-          // the guard trigger (fix 7) to prevent client-side score manipulation.
-          console.error('[StudentQuiz] increment RPC failed:', rpcError.message);
-          // Still update local state optimistically so the UI doesn't look broken
-          setParticipant({ ...participant, score: participant.score + points });
-        } else {
-          setParticipant({ ...participant, score: typeof newScore === 'number' ? newScore : participant.score + points });
+          p_session_id: sessionId,
+          p_participant_id: participant.id,
+          p_question_id: currentQuestion.id,
+          p_selected_option_index: originalIndex,
+          p_time_taken: timeTaken,
         }
+      );
+
+      if (rpcError) {
+        if (rpcError.code === "42883" || rpcError.code === "PGRST202") {
+          // Legacy fallback when Part 1 RPC is not deployed yet
+          const isCorrect = isSurvey ? false : Boolean(currentQuestion.options[originalIndex]?.is_correct);
+          setWasCorrect(isCorrect);
+
+          const timeLimit = currentQuestion.time_limit || 30;
+          const timeBonus = Math.floor((timeRemaining / timeLimit) * (currentQuestion.points || 0));
+          const points = !isSurvey && isCorrect ? (currentQuestion.points || 0) + timeBonus : 0;
+          setPointsEarned(points);
+          setHasAnswered(true);
+
+          const { error: answerError } = await supabase.from("quiz_answers").insert([
+            {
+              session_id: sessionId,
+              participant_id: participant.id,
+              question_id: currentQuestion.id,
+              selected_option_index: originalIndex,
+              is_correct: isCorrect,
+              points_earned: points,
+              time_taken: timeTaken,
+            },
+          ]);
+
+          if (answerError) throw answerError;
+
+          if (!isSurvey && points > 0) {
+            const { data: newScore, error: incError } = await supabase.rpc(
+              'increment_participant_score',
+              { p_participant_id: participant.id, p_delta: points }
+            );
+
+            if (incError) {
+              console.error('[StudentQuiz] increment RPC failed:', incError.message);
+              setParticipant((prev) => (prev ? { ...prev, score: prev.score + points } : prev));
+            } else {
+              setParticipant((prev) =>
+                prev ? { ...prev, score: typeof newScore === 'number' ? newScore : prev.score + points } : prev
+              );
+            }
+          }
+          return;
+        }
+        throw rpcError;
+      }
+
+      const res = Array.isArray(rpcResult) ? rpcResult[0] : rpcResult;
+      const serverIsCorrect = isSurvey ? false : Boolean(res?.is_correct);
+      const serverPoints = isSurvey ? 0 : (typeof res?.points_earned === "number" ? res.points_earned : 0);
+
+      setWasCorrect(serverIsCorrect);
+      setPointsEarned(serverPoints);
+      setHasAnswered(true);
+
+      if (typeof res?.new_score === "number") {
+        setParticipant((prev) => (prev ? { ...prev, score: res.new_score } : prev));
+      }
+
+      if (!isSurvey && typeof res?.correct_option_index === "number") {
+        patchQuestionCorrectOption(currentQuestion.id, res.correct_option_index);
       }
     } catch (err) {
       // Submit failed — let the student retry
@@ -1152,7 +1237,7 @@ export default function StudentQuiz({ sessionId, appState, setView }) {
                         cy="50"
                         r="45"
                         fill="none"
-                        stroke={isThinkingTime ? "#ca8a04" : (theme?.primary_color || DEFAULT_THEME_PRIMARY)}
+                        stroke={isThinkingTime ? TRACK_RING_WARNING : (theme?.primary_color || DEFAULT_THEME_PRIMARY)}
                         strokeWidth="8"
                         strokeLinecap="round"
                         strokeDasharray="283"
