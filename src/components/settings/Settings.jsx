@@ -7,6 +7,8 @@ import { sanitizeHttpsUrl } from "../../utils/sanitize";
 
 const AVATAR_CATEGORIES = [
   { id: "all", label: "All" },
+  { id: "cozy-animals", label: "Cozy Animals" },
+  { id: "campus-vibes", label: "Campus Vibes" },
   { id: "big-smile", label: "Smiles" },
   { id: "croodles", label: "Doodles" },
   { id: "miniavs", label: "Minis" },
@@ -25,8 +27,22 @@ const AVATAR_CATEGORIES = [
   { id: "big-ears", label: "Big Ears" },
 ];
 
-// 80 default avatars using DiceBear API with different styles
+// Custom bundled WebP avatars + 80 default avatars using DiceBear API
 const DEFAULT_AVATARS = [
+  // cozy-animals (bundled custom WebP)
+  "/avatars/cozy-animals/capybara-onsen.webp",
+  "/avatars/cozy-animals/shiba-shades.webp",
+  "/avatars/cozy-animals/coffee-cat.webp",
+  "/avatars/cozy-animals/hoodie-frog.webp",
+  "/avatars/cozy-animals/snack-raccoon.webp",
+  "/avatars/cozy-animals/pirate-duck.webp",
+  // campus-vibes (bundled custom WebP)
+  "/avatars/campus-vibes/hachimaki-onigiri.webp",
+  "/avatars/campus-vibes/ramen-shades.webp",
+  "/avatars/campus-vibes/matcha-boba.webp",
+  "/avatars/campus-vibes/sleepy-owl.webp",
+  "/avatars/campus-vibes/low-battery-bot.webp",
+  "/avatars/campus-vibes/lofi-ghost.webp",
   // avataaars (1-5)
   "https://api.dicebear.com/7.x/avataaars/svg?seed=Avatar1",
   "https://api.dicebear.com/7.x/avataaars/svg?seed=Avatar2",
@@ -125,6 +141,16 @@ const DEFAULT_AVATARS = [
   "https://api.dicebear.com/7.x/shapes/svg?seed=Avatar80"
 ];
 
+const sanitizeAvatarUrl = (rawUrl) => {
+  if (typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/avatars/") && !trimmed.includes("..")) {
+    return sanitizeHttpsUrl(trimmed, { allowRelative: true });
+  }
+  return sanitizeHttpsUrl(trimmed);
+};
+
 export default function Settings({ appState, setAppState }) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState("profile");
@@ -188,7 +214,7 @@ export default function Settings({ appState, setAppState }) {
       const rawAvatarUrl = (profileForm.avatar_url || "").trim();
       let safeAvatarUrl = "";
       if (rawAvatarUrl) {
-        safeAvatarUrl = sanitizeHttpsUrl(rawAvatarUrl);
+        safeAvatarUrl = sanitizeAvatarUrl(rawAvatarUrl);
         if (!safeAvatarUrl) {
           setMessage({
             type: "error",
@@ -436,16 +462,17 @@ export default function Settings({ appState, setAppState }) {
                     <div className="flex gap-3">
                       <input
                         id="custom-avatar-url"
-                        type="url"
+                        type="text"
+                        inputMode="url"
                         placeholder={t("settings.avatarUrlPlaceholder")}
                         value={profileForm.avatar_url}
                         onChange={(e) => setProfileForm({ ...profileForm, avatar_url: e.target.value })}
                         className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent"
                       />
-                      {sanitizeHttpsUrl(profileForm.avatar_url) && (
+                      {sanitizeAvatarUrl(profileForm.avatar_url) && (
                         <div className="w-10 h-10 rounded-full overflow-hidden border border-gray-300 shrink-0 bg-gray-100 flex items-center justify-center">
                           <img
-                            src={sanitizeHttpsUrl(profileForm.avatar_url)}
+                            src={sanitizeAvatarUrl(profileForm.avatar_url)}
                             alt={t("settings.avatarPreviewAlt")}
                             className="w-full h-full object-cover"
                             onError={(e) => {

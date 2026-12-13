@@ -653,6 +653,8 @@
     "invalidAvatarUrl": "有効なHTTPSのアバターURLを入力してください。",
     "avatarCategories": {
       "all": "すべて",
+      "cozy-animals": "ゆるアニマル",
+      "campus-vibes": "キャンパス",
       "big-smile": "スマイル",
       "croodles": "落書き",
       "miniavs": "ミニ",

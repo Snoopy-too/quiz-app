@@ -653,6 +653,8 @@
     "invalidAvatarUrl": "Please enter a valid HTTPS avatar URL.",
     "avatarCategories": {
       "all": "All",
+      "cozy-animals": "Cozy Animals",
+      "campus-vibes": "Campus Vibes",
       "big-smile": "Smiles",
       "croodles": "Doodles",
       "miniavs": "Minis",
