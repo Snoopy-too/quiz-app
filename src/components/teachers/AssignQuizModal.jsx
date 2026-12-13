@@ -42,37 +42,45 @@ export default function AssignQuizModal({
     return toLocalDateTimeInputValue(date);
   };
 
-  useEffect(() => {
-    if (isOpen && teacherId) {
-      fetchStudents();
+  // Reset form state whenever the modal is (re)opened for a teacher, using the
+  // "adjust state while rendering" pattern instead of synchronous setState in an effect.
+  const openKey = isOpen && teacherId ? teacherId : null;
+  const [initializedKey, setInitializedKey] = useState(null);
+  if (openKey !== initializedKey) {
+    setInitializedKey(openKey);
+    if (openKey) {
+      setLoading(true);
       setDeadline(getDefaultDeadline());
       setSelectedStudents(new Set());
       setSearchTerm("");
       setSortBy("name");
       setError(null);
     }
-  }, [isOpen, teacherId]);
+  }
 
-  const fetchStudents = async () => {
-    setLoading(true);
-    try {
-      // Fetch only approved students linked to this teacher
-      const { data, error: fetchError } = await supabase
-        .from("users")
-        .select("id, name, email, student_id")
-        .eq("role", "student")
-        .eq("teacher_id", teacherId)
-        .eq("approved", true)
-        .order("name", { ascending: true });
+  useEffect(() => {
+    if (!openKey) return undefined;
+    let cancelled = false;
 
-      if (fetchError) throw fetchError;
-      setStudents(data || []);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+    // Fetch only approved students linked to this teacher
+    supabase
+      .from("users")
+      .select("id, name, email, student_id")
+      .eq("role", "student")
+      .eq("teacher_id", openKey)
+      .eq("approved", true)
+      .order("name", { ascending: true })
+      .then(({ data, error: fetchError }) => {
+        if (cancelled) return;
+        if (fetchError) setError(fetchError.message);
+        else setStudents(data || []);
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [openKey]);
 
   const toggleStudent = (studentId) => {
     const newSelected = new Set(selectedStudents);

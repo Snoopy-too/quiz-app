@@ -1,5 +1,5 @@
 import React from "react";
-import { AlertTriangle, ShieldCheck, Zap, Clock, Flame } from "lucide-react";
+import { AlertTriangle, ShieldCheck, Zap, Clock } from "lucide-react";
 import BombDevice from "./BombDevice";
 import { HAZARD_STRIPE_PENALTY, HAZARD_STRIPE_SAFE } from "../../theme/themeDefaults";
 

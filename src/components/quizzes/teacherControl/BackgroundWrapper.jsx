@@ -31,14 +31,14 @@ export default function BackgroundWrapper({
         title={alertModal.title}
         message={alertModal.message}
         type={alertModal.type}
-        onClose={() => setAlertModal({ ...alertModal, isOpen: false })}
+        onClose={() => setAlertModal((prev) => ({ ...prev, isOpen: false }))}
       />
       <ConfirmModal
         isOpen={confirmModal.isOpen}
         title={confirmModal.title}
         message={confirmModal.message}
         onConfirm={confirmModal.onConfirm}
-        onCancel={() => setConfirmModal({ ...confirmModal, isOpen: false })}
+        onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
         confirmStyle="danger"
       />
     </>

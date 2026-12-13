@@ -125,7 +125,7 @@ const DEFAULT_AVATARS = [
   "https://api.dicebear.com/7.x/shapes/svg?seed=Avatar80"
 ];
 
-export default function Settings({ setView, appState, setAppState }) {
+export default function Settings({ appState, setAppState }) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState("profile");
   const [loading, setLoading] = useState(false);
@@ -133,12 +133,23 @@ export default function Settings({ setView, appState, setAppState }) {
   const [isGoogleUser, setIsGoogleUser] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("all");
 
-  // Profile form
-  const [profileForm, setProfileForm] = useState({
-    name: appState.currentUser?.name || "",
-    email: appState.currentUser?.email || "",
-    avatar_url: appState.currentUser?.avatar_url || ""
+  const currentUser = appState.currentUser;
+  const buildProfileForm = (user) => ({
+    name: user?.name || "",
+    email: user?.email || "",
+    avatar_url: user?.avatar_url || ""
   });
+
+  // Profile form
+  const [profileForm, setProfileForm] = useState(() => buildProfileForm(currentUser));
+
+  // Re-sync the form when the signed-in user object changes
+  // (React's documented "adjust state while rendering" pattern; avoids an extra effect pass).
+  const [syncedUser, setSyncedUser] = useState(currentUser);
+  if (syncedUser !== currentUser) {
+    setSyncedUser(currentUser);
+    setProfileForm(buildProfileForm(currentUser));
+  }
 
   // Password form
   const [passwordForm, setPasswordForm] = useState({
@@ -147,26 +158,26 @@ export default function Settings({ setView, appState, setAppState }) {
     confirmPassword: ""
   });
 
+  const currentUserId = currentUser?.id;
   useEffect(() => {
-    setProfileForm({
-      name: appState.currentUser?.name || "",
-      email: appState.currentUser?.email || "",
-      avatar_url: appState.currentUser?.avatar_url || ""
-    });
+    let cancelled = false;
 
     // Check if user authenticated with Google
     const checkAuthProvider = async () => {
       const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
+      if (user && !cancelled) {
         // Check if user has a Google provider
         const hasGoogleProvider = user.app_metadata?.provider === 'google' ||
                                    user.app_metadata?.providers?.includes('google');
-        setIsGoogleUser(hasGoogleProvider);
+        setIsGoogleUser(Boolean(hasGoogleProvider));
       }
     };
 
     checkAuthProvider();
-  }, [appState.currentUser]);
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserId]);
 
   const handleUpdateProfile = async (e) => {
     e.preventDefault();

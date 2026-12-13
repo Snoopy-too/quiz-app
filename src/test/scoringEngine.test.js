@@ -1,66 +1,146 @@
+import { describe, it, expect } from "vitest";
+import { calculateSpeedPoints, calculateAssignmentPoints } from "../domain/scoring";
 
-import { describe, it, expect } from 'vitest';
-
-/**
- * Scoring Calculation Logic
- * Extracted from StudentQuiz.jsx to ensures rules are tested and documented.
- */
-function calculateScore(isCorrect, timeRemaining, timeLimit, basePoints) {
-    if (!isCorrect) return 0;
-
-    // Calculate points based on time remaining (0-100 bonus points)
-    // Logic: floor((timeRemaining / timeLimit) * 100)
-    // If answered immediately (timeRemaining ~ timeLimit) -> +100 bonus
-    // If answered at last second (timeRemaining ~ 1) -> +small bonus
-    const timeBonus = Math.floor((timeRemaining / timeLimit) * 100);
-
-    return basePoints + timeBonus;
-}
-
-describe('Scoring Engine', () => {
-    it('should return 0 points for incorrect answer', () => {
-        const score = calculateScore(false, 10, 20, 1000);
-        expect(score).toBe(0);
+describe("Scoring Engine", () => {
+  describe("calculateSpeedPoints", () => {
+    it("returns 0 points for an incorrect answer", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: false,
+          timeRemaining: 15,
+          timeLimit: 20,
+          basePoints: 1000,
+        }),
+      ).toBe(0);
     });
 
-    it('should calculate max score for immediate answer', () => {
-        // 20s limit, 20s remaining (immediate)
-        const basePoints = 1000;
-        const score = calculateScore(true, 20, 20, basePoints);
-
-        // Bonus = floor(1 * 100) = 100
-        // Total = 1100
-        expect(score).toBe(1100);
+    it("returns 0 points for a survey question even when isCorrect is true", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 20,
+          timeLimit: 20,
+          basePoints: 1000,
+          isSurvey: true,
+        }),
+      ).toBe(0);
     });
 
-    it('should calculate partial bonus for mid-time answer', () => {
-        // 20s limit, 10s remaining (half time)
-        const basePoints = 1000;
-        const score = calculateScore(true, 10, 20, basePoints);
-
-        // Bonus = floor(0.5 * 100) = 50
-        // Total = 1050
-        expect(score).toBe(1050);
+    it("returns 2 * basePoints for an immediate answer (timeRemaining === timeLimit)", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 20,
+          timeLimit: 20,
+          basePoints: 1000,
+        }),
+      ).toBe(2000);
     });
 
-    it('should calculate minimal bonus for last second answer', () => {
-        // 20s limit, 1s remaining
-        const basePoints = 1000;
-        const score = calculateScore(true, 1, 20, basePoints);
+    it("returns basePoints + floor(0.5 * basePoints) for a half-time answer", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 10,
+          timeLimit: 20,
+          basePoints: 1000,
+        }),
+      ).toBe(1500);
 
-        // Bonus = floor(0.05 * 100) = 5
-        // Total = 1005
-        expect(score).toBe(1005);
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 15,
+          timeLimit: 30,
+          basePoints: 1001,
+        }),
+      ).toBe(1501);
     });
 
-    it('should handle timeRemaining = 0 (buzzer beater)', () => {
-        // 20s limit, 0s remaining (just made it?)
-        // IF the UI allows submitting at 0s. 
-        const basePoints = 1000;
-        const score = calculateScore(true, 0, 20, basePoints);
-
-        // Bonus = 0
-        // Total = 1000
-        expect(score).toBe(1000);
+    it("returns basePoints for a buzzer beater (timeRemaining === 0)", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 0,
+          timeLimit: 20,
+          basePoints: 1000,
+        }),
+      ).toBe(1000);
     });
+
+    it("clamps timeRemaining > timeLimit to timeLimit", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 45,
+          timeLimit: 20,
+          basePoints: 1000,
+        }),
+      ).toBe(2000);
+    });
+
+    it("clamps negative timeRemaining to 0", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: -5,
+          timeLimit: 20,
+          basePoints: 1000,
+        }),
+      ).toBe(1000);
+    });
+
+    it("defaults timeLimit <= 0 cleanly to 30", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 15,
+          timeLimit: 0,
+          basePoints: 1000,
+        }),
+      ).toBe(1500);
+
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 30,
+          timeLimit: -10,
+          basePoints: 1000,
+        }),
+      ).toBe(2000);
+    });
+
+    it("returns 0 when basePoints <= 0", () => {
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 20,
+          timeLimit: 20,
+          basePoints: 0,
+        }),
+      ).toBe(0);
+
+      expect(
+        calculateSpeedPoints({
+          isCorrect: true,
+          timeRemaining: 20,
+          timeLimit: 20,
+          basePoints: -500,
+        }),
+      ).toBe(0);
+    });
+  });
+
+  describe("calculateAssignmentPoints", () => {
+    it("returns basePoints when correct and non-survey", () => {
+      expect(calculateAssignmentPoints(true, 1000)).toBe(1000);
+      expect(calculateAssignmentPoints(true, 500, false)).toBe(500);
+    });
+
+    it("returns 0 when incorrect or survey", () => {
+      expect(calculateAssignmentPoints(false, 1000)).toBe(0);
+      expect(calculateAssignmentPoints(true, 1000, true)).toBe(0);
+      expect(calculateAssignmentPoints(false, 1000, true)).toBe(0);
+    });
+  });
 });

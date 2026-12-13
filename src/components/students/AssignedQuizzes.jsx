@@ -10,19 +10,17 @@ export default function AssignedQuizzes({ setView, appState, onStartAssignment }
   const [error, setError] = useState(null);
   const [activeTab, setActiveTab] = useState("pending"); // pending, completed, expired
 
-  useEffect(() => {
-    if (appState.currentUser?.id) {
-      fetchAssignments();
-    }
-  }, [appState.currentUser]);
+  const studentId = appState.currentUser?.id;
 
-  const fetchAssignments = async () => {
-    setLoading(true);
-    try {
+  useEffect(() => {
+    if (!studentId) return undefined;
+    let cancelled = false;
+
+    const fetchAssignments = async () => {
       // Try to update expired assignments (ignore error if function doesn't exist yet)
       try {
         await supabase.rpc("check_expired_assignments");
-      } catch (rpcErr) {
+      } catch {
         console.log("RPC check_expired_assignments not available, skipping");
       }
 
@@ -44,18 +42,29 @@ export default function AssignedQuizzes({ setView, appState, onStartAssignment }
             name
           )
         `)
-        .eq("student_id", appState.currentUser.id)
+        .eq("student_id", studentId)
         .order("deadline", { ascending: true });
 
       if (fetchError) throw fetchError;
-      setAssignments(data || []);
-    } catch (err) {
-      console.error("Error fetching assignments:", err);
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+      return data || [];
+    };
+
+    fetchAssignments()
+      .then((rows) => {
+        if (!cancelled) setAssignments(rows);
+      })
+      .catch((err) => {
+        console.error("Error fetching assignments:", err);
+        if (!cancelled) setError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId]);
 
   const getTimeRemaining = (deadline) => {
     const now = new Date();

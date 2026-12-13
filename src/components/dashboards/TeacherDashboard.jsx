@@ -52,7 +52,10 @@ export default function TeacherDashboard({ appState, setAppState, setView }) {
   const navigate = useNavigate();
   const toast = useToast();
   const teacher = appState?.currentUser;
-  const { data: summary, loading, error, refetch } = useTeacherDashboard(teacher?.id);
+  const teacherId = teacher?.id;
+  const teacherRole = teacher?.role;
+  const teacherCode = teacher?.teacher_code;
+  const { data: summary, loading, error, refetch } = useTeacherDashboard(teacherId);
 
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -65,7 +68,7 @@ export default function TeacherDashboard({ appState, setAppState, setView }) {
 
   useEffect(() => {
     const ensureTeacherCode = async () => {
-      if (teacher && teacher.role === "teacher" && !teacher.teacher_code) {
+      if (teacherId && teacherRole === "teacher" && !teacherCode) {
         setGeneratingCode(true);
         try {
           let newCode = "";
@@ -98,7 +101,7 @@ export default function TeacherDashboard({ appState, setAppState, setView }) {
           const { error: updateErr } = await supabase
             .from("users")
             .update({ teacher_code: newCode })
-            .eq("id", teacher.id);
+            .eq("id", teacherId);
 
           if (!updateErr) {
             setAppState((prev) => ({
@@ -115,7 +118,7 @@ export default function TeacherDashboard({ appState, setAppState, setView }) {
     };
 
     ensureTeacherCode();
-  }, [teacher?.id, teacher?.role, teacher?.teacher_code, setAppState]);
+  }, [teacherId, teacherRole, teacherCode, setAppState]);
 
   const formattedCode = teacher?.teacher_code ? formatTeacherCode(teacher.teacher_code) : "";
   const inviteUrl = formattedCode

@@ -1,6 +1,4 @@
-import { useState, useEffect, useRef } from "react";
-import { supabase } from "../supabaseClient";
-import { createClient } from "@supabase/supabase-js";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getLinkableStudentIds,
@@ -12,9 +10,38 @@ import {
   toggleStudentRangeSelection,
   toggleStudentSelection,
 } from "../domain/studentSelection";
-import { linkStudentsBatch, unlinkStudentsBatch } from "../infrastructure/studentRepository";
+import {
+  VALID_STUDENT_FILTERS,
+  buildStudentExportRows,
+  filterAndSortStudents,
+  splitPendingStudents,
+} from "../domain/studentFilters";
+import {
+  approveStudentAccount,
+  createStudentAccountViaSignup,
+  deleteStudentAccountRpc,
+  fetchStudentCountForTeacher,
+  fetchStudentParticipationStats,
+  fetchStudentPerformanceDetails,
+  fetchStudentsForTeacher,
+  isPermissionDeniedError,
+  linkSingleStudent,
+  linkStudentsBatch,
+  rejectStudentAccount,
+  subscribeToTeacherStudents,
+  unlinkSingleStudent,
+  unlinkStudentsBatch,
+  updateStudentAccountRpc,
+} from "../infrastructure/studentRepository";
+import { downloadCsvFile } from "../utils/csv";
 
-const VALID_STUDENT_FILTERS = new Set(["my_students", "approved", "pending", "unverified", "unlinked"]);
+const INITIAL_CREATE_FORM = {
+  name: "",
+  email: "",
+  studentId: "",
+  password: "",
+  confirmPassword: "",
+};
 
 function readInitialStudentFilter() {
   try {
@@ -30,16 +57,22 @@ function readInitialStudentFilter() {
 
 export default function useManageStudents(appState) {
   const { t } = useTranslation();
+  const teacherId = appState.currentUser?.id ?? null;
+  const schoolId = appState.currentUser?.school_id ?? null;
 
   const [students, setStudents] = useState([]);
-  const [pendingStudents, setPendingStudents] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
-  const [filterStatus, setFilterStatusState] = useState(readInitialStudentFilter); // my_students, approved, pending, rejected, unlinked
+  const [filterStatus, setFilterStatusState] = useState(readInitialStudentFilter);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [showDetails, setShowDetails] = useState(false);
-  const [alertModal, setAlertModal] = useState({ isOpen: false, title: "", message: "", type: "info" });
+  const [alertModal, setAlertModal] = useState({
+    isOpen: false,
+    title: "",
+    message: "",
+    type: "info",
+  });
   const [confirmModal, setConfirmModal] = useState({
     isOpen: false,
     title: "",
@@ -52,560 +85,377 @@ export default function useManageStudents(appState) {
   const [isBulkProcessing, setIsBulkProcessing] = useState(false);
   const lastSelectedIdRef = useRef(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newStudentForm, setNewStudentForm] = useState({
-    name: "",
-    email: "",
-    studentId: "",
-    password: "",
-    confirmPassword: "",
-  });
+  const [newStudentForm, setNewStudentForm] = useState(INITIAL_CREATE_FORM);
   const [creatingStudent, setCreatingStudent] = useState(false);
   const [createStudentError, setCreateStudentError] = useState("");
   const [createStudentSuccess, setCreateStudentSuccess] = useState(null);
   const [sortColumn, setSortColumn] = useState("name");
   const [sortDirection, setSortDirection] = useState("asc");
   const [isEditing, setIsEditing] = useState(false);
-  const [editForm, setEditForm] = useState({
-    name: "",
-    studentId: "",
-    password: "",
-  });
+  const [editForm, setEditForm] = useState({ name: "", studentId: "", password: "" });
   const [updatingStudent, setUpdatingStudent] = useState(false);
-  const [highlightedIds, setHighlightedIds] = useState(new Set());
+  const [highlightedIds, setHighlightedIds] = useState(() => new Set());
   const [quizCounts, setQuizCounts] = useState({});
   const knownStudentIdsRef = useRef(new Set());
   const realtimeStatusRef = useRef(null);
 
-  // Helper: highlight new students with a glow, then fade after 3s.
-  // Uses setTimeout to ensure the row is in the DOM after React re-renders.
-  const highlightNewStudents = (newIds) => {
+  const showAlert = useCallback((title, message, type = "info") => {
+    setAlertModal(() => ({ isOpen: true, title, message, type }));
+  }, []);
+
+  const closeConfirm = useCallback(() => {
+    setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+  }, []);
+
+  const openConfirm = useCallback(
+    ({ title, message, confirmText = "", confirmStyle = "danger", onConfirm }) => {
+      setConfirmModal(() => ({
+        isOpen: true,
+        title,
+        message,
+        confirmText,
+        confirmStyle,
+        onConfirm,
+      }));
+    },
+    [],
+  );
+
+  const highlightNewStudents = useCallback((newIds) => {
     if (newIds.length === 0) return;
     // Delay slightly to let React commit the new row to the DOM first
     setTimeout(() => {
-      setHighlightedIds(prev => {
+      setHighlightedIds((prev) => {
         const next = new Set(prev);
-        newIds.forEach(id => next.add(id));
+        newIds.forEach((id) => next.add(id));
         return next;
       });
       setTimeout(() => {
-        setHighlightedIds(prev => {
+        setHighlightedIds((prev) => {
           const next = new Set(prev);
-          newIds.forEach(id => next.delete(id));
+          newIds.forEach((id) => next.delete(id));
           return next;
         });
       }, 3500);
     }, 100);
-  };
+  }, []);
+
+  const loadStudents = useCallback(async () => {
+    if (!teacherId) return null;
+    const studentsData = await fetchStudentsForTeacher(teacherId, schoolId);
+    const counts = await fetchStudentParticipationStats(studentsData.map((s) => s.id));
+    return { studentsData, counts };
+  }, [teacherId, schoolId]);
+
+  const applyLoadedStudents = useCallback((result) => {
+    if (!result) return;
+    setStudents(result.studentsData);
+    knownStudentIdsRef.current = new Set(result.studentsData.map((s) => s.id));
+    setQuizCounts(result.counts);
+  }, []);
+
+  const fetchStudents = useCallback(async () => {
+    if (!teacherId) {
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const result = await loadStudents();
+      applyLoadedStudents(result);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [teacherId, loadStudents, applyLoadedStudents]);
 
   useEffect(() => {
-    if (appState.currentUser?.id) {
-      fetchStudents();
-    }
-  }, [appState.currentUser]);
+    if (!teacherId) return;
+    let active = true;
+
+    loadStudents()
+      .then((result) => {
+        if (active) applyLoadedStudents(result);
+      })
+      .catch((err) => {
+        if (active) setError(err.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [teacherId, loadStudents, applyLoadedStudents]);
 
   const setFilterStatus = (nextStatus) => {
     setFilterStatusState(nextStatus);
     setSelectedStudentIds(new Set());
     lastSelectedIdRef.current = null;
-    if (nextStatus === "unlinked" && appState.currentUser?.id) {
+    if (nextStatus === "unlinked" && teacherId) {
       fetchStudents();
     }
   };
 
-  // Realtime subscription + lightweight fallback poll
+  // Realtime subscription + visibility-gated fallback poll
   useEffect(() => {
-    const teacherId = appState.currentUser?.id;
     if (!teacherId) return;
 
     realtimeStatusRef.current = null;
 
-    // --- Realtime: instant updates when the users table has replication enabled ---
-    const channel = supabase
-      .channel(`manage-students-realtime-${teacherId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'users',
-          filter: `teacher_id=eq.${teacherId}`,
-        },
-        (payload) => {
-          const newStudent = payload.new;
-          if (newStudent.role !== 'student') return;
-
-          console.log('[ManageStudents] Realtime INSERT:', newStudent.name);
-
-          setStudents(prev => {
-            if (prev.some(s => s.id === newStudent.id)) return prev;
-            return [newStudent, ...prev];
-          });
-
-          if (!newStudent.approved) {
-            setPendingStudents(prev => {
-              if (prev.some(s => s.id === newStudent.id)) return prev;
-              return [newStudent, ...prev];
-            });
-          }
-
-          knownStudentIdsRef.current.add(newStudent.id);
-          highlightNewStudents([newStudent.id]);
+    const unsubscribeRealtime = subscribeToTeacherStudents(teacherId, {
+      onInsert: (newStudent) => {
+        setStudents((prev) =>
+          prev.some((s) => s.id === newStudent.id) ? prev : [newStudent, ...prev],
+        );
+        knownStudentIdsRef.current.add(newStudent.id);
+        highlightNewStudents([newStudent.id]);
+      },
+      onUpdate: (updated) => {
+        setStudents((prev) =>
+          prev.some((s) => s.id === updated.id)
+            ? prev.map((s) => (s.id === updated.id ? updated : s))
+            : [updated, ...prev],
+        );
+        if (!knownStudentIdsRef.current.has(updated.id)) {
+          knownStudentIdsRef.current.add(updated.id);
+          highlightNewStudents([updated.id]);
         }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'users',
-          filter: `teacher_id=eq.${teacherId}`,
-        },
-        (payload) => {
-          const updated = payload.new;
-          if (updated.role !== 'student') return;
-          if (updated.teacher_id !== teacherId) return;
-
-          setStudents(prev => {
-            // If student already in list, update them
-            if (prev.some(s => s.id === updated.id)) {
-              return prev.map(s => s.id === updated.id ? updated : s);
-            }
-            // New student just linked to this teacher (e.g. Google OAuth CompleteProfile)
-            return [updated, ...prev];
-          });
-
-          setPendingStudents(prev => {
-            const withoutThis = prev.filter(s => s.id !== updated.id);
-            if (!updated.approved) return [...withoutThis, updated];
-            return withoutThis;
-          });
-
-          // Highlight if this is a newly appearing student
-          if (!knownStudentIdsRef.current.has(updated.id)) {
-            knownStudentIdsRef.current.add(updated.id);
-            highlightNewStudents([updated.id]);
-          }
-        }
-      )
-      .subscribe((status) => {
+      },
+      onStatusChange: (status) => {
         realtimeStatusRef.current = status;
-        if (status === 'SUBSCRIBED') {
-          console.log('[ManageStudents] Realtime subscription active');
+        if (status === "SUBSCRIBED") {
+          console.log("[ManageStudents] Realtime subscription active");
         }
-      });
+      },
+    });
 
-    // --- Fallback poll: lightweight count check every 10s ---
-    // Only runs when Realtime is NOT SUBSCRIBED and tab is visible.
     const runFallbackPoll = async () => {
-      if (realtimeStatusRef.current === 'SUBSCRIBED') return;
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (realtimeStatusRef.current === "SUBSCRIBED") return;
+      if (typeof document !== "undefined" && document.hidden) return;
 
       try {
-        const schoolId = appState.currentUser?.school_id;
-        const orFilter = schoolId
-          ? `teacher_id.eq.${teacherId},and(teacher_id.is.null,school_id.eq.${schoolId})`
-          : `teacher_id.eq.${teacherId}`;
+        const count = await fetchStudentCountForTeacher(teacherId, schoolId);
+        if (count === null || count === knownStudentIdsRef.current.size) return;
 
-        const { count, error: countError } = await supabase
-          .from('users')
-          .select('id', { count: 'exact', head: true })
-          .eq('role', 'student')
-          .or(orFilter);
+        const data = await fetchStudentsForTeacher(teacherId, schoolId);
+        const newIds = data
+          .filter((s) => !knownStudentIdsRef.current.has(s.id))
+          .map((s) => s.id);
 
-        if (countError) return;
-
-        const currentCount = knownStudentIdsRef.current.size;
-        if (count !== currentCount) {
-          console.log('[ManageStudents] Poll detected change:', currentCount, '->', count);
-          // Full fetch to get the new data
-          const { data, error: fetchErr } = await supabase
-            .from('users')
-            .select('*')
-            .eq('role', 'student')
-            .or(orFilter)
-            .order('created_at', { ascending: false });
-
-          if (!fetchErr && data) {
-            // Find newly appeared student IDs
-            const newIds = data
-              .filter(s => !knownStudentIdsRef.current.has(s.id))
-              .map(s => s.id);
-
-            setStudents(data);
-            setPendingStudents(data.filter(s => s.teacher_id === teacherId && !s.approved));
-            knownStudentIdsRef.current = new Set(data.map(s => s.id));
-
-            highlightNewStudents(newIds);
-          }
-        }
+        setStudents(data);
+        knownStudentIdsRef.current = new Set(data.map((s) => s.id));
+        highlightNewStudents(newIds);
       } catch {
         // Silent — poll failures are non-critical
       }
     };
 
     const pollTimer = setInterval(runFallbackPoll, 10000);
-
     const handleVisibilityChange = () => {
-      if (!document.hidden && realtimeStatusRef.current !== 'SUBSCRIBED') {
+      if (!document.hidden && realtimeStatusRef.current !== "SUBSCRIBED") {
         runFallbackPoll();
       }
     };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
       realtimeStatusRef.current = null;
-      if (typeof supabase.removeChannel === 'function') {
-        supabase.removeChannel(channel);
-      } else {
-        channel?.unsubscribe?.();
-      }
+      unsubscribeRealtime();
       clearInterval(pollTimer);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [appState.currentUser?.id]);
+  }, [teacherId, schoolId, highlightNewStudents]);
 
-  const fetchStudents = async () => {
-    if (!appState.currentUser?.id) {
-      setLoading(false);
-      return;
-    }
+  const removeFromSelection = (studentId) => {
+    setSelectedStudentIds((prev) => {
+      if (!prev.has(studentId)) return prev;
+      const next = new Set(prev);
+      next.delete(studentId);
+      return next;
+    });
+  };
 
-    try {
-      // Fetch students associated with the current teacher.
-      // If teacher has a school_id, also include unlinked students from the same school.
-      const teacherId = appState.currentUser.id;
-      const teacherSchoolId = appState.currentUser.school_id;
-      const orFilter = teacherSchoolId
-        ? `teacher_id.eq.${teacherId},and(teacher_id.is.null,school_id.eq.${teacherSchoolId})`
-        : `teacher_id.eq.${teacherId}`;
-
-      const { data: studentsData, error: studentsError } = await supabase
-        .from("users")
-        .select("*")
-        .eq("role", "student")
-        .or(orFilter)
-        .order("created_at", { ascending: false });
-
-      if (studentsError) throw studentsError;
-
-      setStudents(studentsData || []);
-      knownStudentIdsRef.current = new Set((studentsData || []).map(s => s.id));
-      // Pending count is based on MY students only to avoid noise
-      setPendingStudents(studentsData?.filter(s => s.teacher_id === appState.currentUser.id && !s.approved) || []);
-
-      // Fetch quiz participation counts for all loaded students in one query
-      const studentIds = (studentsData || []).map(s => s.id);
-      if (studentIds.length > 0) {
-        const { data: participations } = await supabase
-          .from("session_participants")
-          .select("user_id")
-          .in("user_id", studentIds);
-
-        if (participations) {
-          const counts = {};
-          participations.forEach(p => {
-            counts[p.user_id] = (counts[p.user_id] || 0) + 1;
-          });
-          setQuizCounts(counts);
+  const runSingleLinkAction = ({ student, title, message, confirmText, confirmStyle, action, successMessage }) => {
+    openConfirm({
+      title,
+      message,
+      confirmText,
+      confirmStyle,
+      onConfirm: async () => {
+        try {
+          await action();
+          removeFromSelection(student.id);
+          closeConfirm();
+          showAlert(t("manageStudents.successTitle"), successMessage, "success");
+          await fetchStudents();
+        } catch (err) {
+          closeConfirm();
+          showAlert(t("manageStudents.errorTitle"), err.message, "error");
         }
-      }
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
+      },
+    });
+  };
+
+  const runBulkLinkAction = ({ ids, title, message, confirmText, confirmStyle, execute, formatSuccess, errorPrefix }) => {
+    if (ids.length === 0) return;
+    openConfirm({
+      title,
+      message,
+      confirmText,
+      confirmStyle,
+      onConfirm: async () => {
+        setIsBulkProcessing(true);
+        try {
+          const processedCount = await execute();
+          setSelectedStudentIds(new Set());
+          lastSelectedIdRef.current = null;
+          closeConfirm();
+          showAlert(t("manageStudents.successTitle"), formatSuccess(processedCount), "success");
+        } catch (err) {
+          closeConfirm();
+          showAlert(
+            t("manageStudents.errorTitle"),
+            isPermissionDeniedError(err) ? t("manageStudents.permissionDenied") : errorPrefix + (err?.message || ""),
+            "error",
+          );
+        } finally {
+          setIsBulkProcessing(false);
+          await fetchStudents();
+        }
+      },
+    });
   };
 
   const handleLink = (student) => {
-    setConfirmModal({
-      isOpen: true,
+    if (!teacherId) return;
+    runSingleLinkAction({
+      student,
       title: t("manageStudents.confirmLinkTitle"),
       message: t("manageStudents.confirmLinkMessage", { name: student.name }),
       confirmText: t("manageStudents.actionLink"),
       confirmStyle: "primary",
-      onConfirm: async () => {
-        try {
-          const { error } = await supabase
-            .from("users")
-            .update({ teacher_id: appState.currentUser.id })
-            .eq("id", student.id);
-
-          if (error) throw error;
-          setSelectedStudentIds((prev) => {
-            if (!prev.has(student.id)) return prev;
-            const next = new Set(prev);
-            next.delete(student.id);
-            return next;
-          });
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
-          setAlertModal({ isOpen: true, title: t("manageStudents.successTitle"), message: t("manageStudents.linkStudentSuccess"), type: "success" });
-          await fetchStudents();
-        } catch (err) {
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
-          setAlertModal({ isOpen: true, title: t("manageStudents.errorTitle"), message: err.message, type: "error" });
-        }
-      }
+      action: () => linkSingleStudent(student.id, teacherId),
+      successMessage: t("manageStudents.linkStudentSuccess"),
     });
   };
 
   const handleBulkLink = () => {
-    const teacherId = appState.currentUser?.id;
-    const schoolId = appState.currentUser?.school_id ?? null;
     if (!teacherId) return;
-
-    const validUnlinkedIds = new Set(getLinkableStudentIds(students, schoolId));
-    const idsToLink = Array.from(selectedStudentIds).filter((id) => validUnlinkedIds.has(id));
-    if (idsToLink.length === 0) return;
-
-    const count = idsToLink.length;
-    setConfirmModal({
-      isOpen: true,
+    const validIds = new Set(getLinkableStudentIds(students, schoolId));
+    const idsToLink = Array.from(selectedStudentIds).filter((id) => validIds.has(id));
+    runBulkLinkAction({
+      ids: idsToLink,
       title: t("manageStudents.confirmBulkLinkTitle"),
       message:
-        count === 1
+        idsToLink.length === 1
           ? t("manageStudents.confirmBulkLinkMessageOne")
-          : t("manageStudents.confirmBulkLinkMessage", { count }),
+          : t("manageStudents.confirmBulkLinkMessage", { count: idsToLink.length }),
       confirmText: t("manageStudents.actionLink"),
       confirmStyle: "primary",
-      onConfirm: async () => {
-        setIsBulkProcessing(true);
-        try {
-          const { linkedCount } = await linkStudentsBatch({
-            teacherId,
-            schoolId,
-            studentIds: idsToLink,
-          });
-          setSelectedStudentIds(new Set());
-          lastSelectedIdRef.current = null;
-          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
-          setAlertModal({
-            isOpen: true,
-            title: t("manageStudents.successTitle"),
-            message:
-              linkedCount === 1
-                ? t("manageStudents.bulkLinkSuccessOne")
-                : t("manageStudents.bulkLinkSuccess", { count: linkedCount }),
-            type: "success",
-          });
-        } catch (err) {
-          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
-          const isPermissionError =
-            err?.code === "42501" || err?.message?.includes("policy");
-          setAlertModal({
-            isOpen: true,
-            title: t("manageStudents.errorTitle"),
-            message: isPermissionError
-              ? t("manageStudents.permissionDenied")
-              : t("manageStudents.errorBulkLinkingStudents") + (err?.message || ""),
-            type: "error",
-          });
-        } finally {
-          setIsBulkProcessing(false);
-          await fetchStudents();
-        }
-      },
+      execute: async () => (await linkStudentsBatch({ teacherId, schoolId, studentIds: idsToLink })).linkedCount,
+      formatSuccess: (count) =>
+        count === 1 ? t("manageStudents.bulkLinkSuccessOne") : t("manageStudents.bulkLinkSuccess", { count }),
+      errorPrefix: t("manageStudents.errorBulkLinkingStudents"),
     });
   };
 
   const handleUnlink = async (student) => {
-    setConfirmModal({
-      isOpen: true,
+    runSingleLinkAction({
+      student,
       title: t("manageStudents.confirmUnlinkTitle"),
       message: t("manageStudents.confirmUnlinkMessage", { name: student.name }),
       confirmText: t("manageStudents.actionUnlink"),
       confirmStyle: "danger",
-      onConfirm: async () => {
-        try {
-          const { error } = await supabase
-            .from("users")
-            .update({ teacher_id: null })
-            .eq("id", student.id);
-
-          if (error) throw error;
-          setSelectedStudentIds((prev) => {
-            if (!prev.has(student.id)) return prev;
-            const next = new Set(prev);
-            next.delete(student.id);
-            return next;
-          });
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
-          setAlertModal({ isOpen: true, title: t("manageStudents.successTitle"), message: t("manageStudents.unlinkStudentSuccess"), type: "success" });
-          await fetchStudents();
-        } catch (err) {
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
-          setAlertModal({ isOpen: true, title: t("manageStudents.errorTitle"), message: err.message, type: "error" });
-        }
-      }
+      action: () => unlinkSingleStudent(student.id),
+      successMessage: t("manageStudents.unlinkStudentSuccess"),
     });
   };
 
   const handleBulkUnlink = () => {
-    const teacherId = appState.currentUser?.id;
     if (!teacherId) return;
-
-    const validLinkedIds = new Set(getUnlinkableStudentIds(students, teacherId));
-    const idsToUnlink = Array.from(selectedStudentIds).filter((id) => validLinkedIds.has(id));
-    if (idsToUnlink.length === 0) return;
-
-    const count = idsToUnlink.length;
-    setConfirmModal({
-      isOpen: true,
+    const validIds = new Set(getUnlinkableStudentIds(students, teacherId));
+    const idsToUnlink = Array.from(selectedStudentIds).filter((id) => validIds.has(id));
+    runBulkLinkAction({
+      ids: idsToUnlink,
       title: t("manageStudents.confirmBulkUnlinkTitle"),
       message:
-        count === 1
+        idsToUnlink.length === 1
           ? t("manageStudents.confirmBulkUnlinkMessageOne")
-          : t("manageStudents.confirmBulkUnlinkMessage", { count }),
+          : t("manageStudents.confirmBulkUnlinkMessage", { count: idsToUnlink.length }),
       confirmText: t("manageStudents.actionUnlink"),
       confirmStyle: "danger",
-      onConfirm: async () => {
-        setIsBulkProcessing(true);
-        try {
-          const { unlinkedCount } = await unlinkStudentsBatch({
-            teacherId,
-            studentIds: idsToUnlink,
-          });
-          setSelectedStudentIds(new Set());
-          lastSelectedIdRef.current = null;
-          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
-          setAlertModal({
-            isOpen: true,
-            title: t("manageStudents.successTitle"),
-            message:
-              unlinkedCount === 1
-                ? t("manageStudents.bulkUnlinkSuccessOne")
-                : t("manageStudents.bulkUnlinkSuccess", { count: unlinkedCount }),
-            type: "success",
-          });
-        } catch (err) {
-          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
-          const isPermissionError =
-            err?.code === "42501" || err?.message?.includes("policy");
-          setAlertModal({
-            isOpen: true,
-            title: t("manageStudents.errorTitle"),
-            message: isPermissionError
-              ? t("manageStudents.permissionDenied")
-              : t("manageStudents.errorBulkUnlinkingStudents") + (err?.message || ""),
-            type: "error",
-          });
-        } finally {
-          setIsBulkProcessing(false);
-          await fetchStudents();
-        }
-      },
+      execute: async () => (await unlinkStudentsBatch({ teacherId, studentIds: idsToUnlink })).unlinkedCount,
+      formatSuccess: (count) =>
+        count === 1 ? t("manageStudents.bulkUnlinkSuccessOne") : t("manageStudents.bulkUnlinkSuccess", { count }),
+      errorPrefix: t("manageStudents.errorBulkUnlinkingStudents"),
     });
   };
 
   const handleApprove = async (studentId) => {
     try {
-      console.log("Approving student:", studentId);
-      console.log("Current user (teacher):", appState.currentUser?.id);
-
-      const { data, error } = await supabase
-        .from("users")
-        .update({ approved: true })
-        .eq("id", studentId)
-        .select();
-
-      if (error) {
-        console.error("Approval error details:", {
-          message: error.message,
-          code: error.code,
-          details: error.details,
-          hint: error.hint
-        });
-
-        // Check if it's an RLS policy error
-        if (error.code === '42501' || error.message?.includes('policy')) {
-          throw new Error(t("manageStudents.permissionDenied"));
-        }
-
-        throw error;
-      }
-
-      // RLS silently blocks updates — if data is empty, the policy rejected it
-      if (!data || data.length === 0) {
-        throw new Error(t("manageStudents.permissionDenied"));
-      }
-
-      console.log("Student approved successfully. Updated data:", data);
-      setAlertModal({ isOpen: true, title: t("manageStudents.successTitle"), message: t("manageStudents.studentApprovedSuccess"), type: "success" });
+      await approveStudentAccount(studentId);
+      showAlert(t("manageStudents.successTitle"), t("manageStudents.studentApprovedSuccess"), "success");
       await fetchStudents();
     } catch (err) {
       console.error("handleApprove error:", err);
-      setAlertModal({
-        isOpen: true,
-        title: t("manageStudents.errorTitle"),
-        message: err.message || t("manageStudents.errorApprovingStudent"),
-        type: "error"
-      });
+      const message = isPermissionDeniedError(err)
+        ? t("manageStudents.permissionDenied")
+        : err.message || t("manageStudents.errorApprovingStudent");
+      showAlert(t("manageStudents.errorTitle"), message, "error");
     }
   };
 
   const handleReject = async (studentId) => {
-    setConfirmModal({
-      isOpen: true,
+    openConfirm({
       title: t("manageStudents.rejectStudentTitle"),
       message: t("manageStudents.rejectStudentMessage"),
       onConfirm: async () => {
         try {
-          const { data, error } = await supabase
-            .from("users")
-            .update({ approved: false })
-            .eq("id", studentId)
-            .select();
-
-          if (error) throw error;
-          if (!data || data.length === 0) {
-            throw new Error(t("manageStudents.permissionDenied"));
-          }
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
+          await rejectStudentAccount(studentId);
+          closeConfirm();
           await fetchStudents();
         } catch (err) {
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
-          setAlertModal({ isOpen: true, title: t("manageStudents.errorTitle"), message: t("manageStudents.errorRejectingStudent") + err.message, type: "error" });
+          closeConfirm();
+          const detail = isPermissionDeniedError(err)
+            ? t("manageStudents.permissionDenied")
+            : err.message;
+          showAlert(
+            t("manageStudents.errorTitle"),
+            t("manageStudents.errorRejectingStudent") + detail,
+            "error",
+          );
         }
-      }
+      },
     });
   };
 
   const handleDelete = async (studentId) => {
-    setConfirmModal({
-      isOpen: true,
+    openConfirm({
       title: t("manageStudents.deleteStudentTitle"),
       message: t("manageStudents.deleteStudentMessage"),
       onConfirm: async () => {
         try {
-          // Use RPC to delete from both public and auth tables
-          // We removed the fallback because using standard delete() creates orphaned auth users.
-          // If this fails, we want to know about it (alert modal), so we can fix the RPC/Permissions.
-          const { error } = await supabase.rpc('delete_student_account', {
-            target_user_id: studentId
-          });
-
-          if (error) {
-            console.error("RPC Delete Error:", error);
-            throw error;
-          }
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
+          await deleteStudentAccountRpc(studentId);
+          closeConfirm();
           await fetchStudents();
           setShowDetails(false);
         } catch (err) {
-          setConfirmModal(prev => ({ ...prev, isOpen: false }));
-          setAlertModal({ isOpen: true, title: t("manageStudents.errorTitle"), message: t("manageStudents.errorDeletingStudent") + err.message, type: "error" });
+          closeConfirm();
+          showAlert(
+            t("manageStudents.errorTitle"),
+            t("manageStudents.errorDeletingStudent") + err.message,
+            "error",
+          );
         }
-      }
+      },
     });
   };
 
   const resetCreateStudentState = () => {
-    setNewStudentForm({
-      name: "",
-      email: "",
-      studentId: "",
-      password: "",
-      confirmPassword: "",
-    });
+    setNewStudentForm(INITIAL_CREATE_FORM);
     setCreateStudentError("");
     setCreateStudentSuccess(null);
   };
@@ -623,222 +473,96 @@ export default function useManageStudents(appState) {
     const name = newStudentForm.name.trim();
     const email = newStudentForm.email.trim().toLowerCase();
     const studentId = newStudentForm.studentId.trim();
-    const password = newStudentForm.password;
-    const confirmPassword = newStudentForm.confirmPassword;
+    const { password, confirmPassword } = newStudentForm;
 
     if (!name) {
       setCreateStudentError(t("manageStudents.createStudentNameRequired"));
       return;
     }
-
     if (!email) {
       setCreateStudentError(t("manageStudents.createStudentEmailRequired"));
       return;
     }
-
     if (!password || password.length < 6) {
       setCreateStudentError(t("manageStudents.createStudentPasswordLength"));
       return;
     }
-
     if (password !== confirmPassword) {
       setCreateStudentError(t("manageStudents.createStudentPasswordMismatch"));
       return;
     }
+    if (!teacherId) return;
 
     setCreatingStudent(true);
-
     try {
-      // Check if user exists using main client (read-only check usually fine)
-      const { data: existingUser, error: existingUserError } = await supabase
-        .from("users")
-        .select("id")
-        .eq("email", email)
-        .maybeSingle();
-
-      if (existingUserError && existingUserError.code !== "PGRST116") {
-        throw existingUserError;
-      }
-
-      if (existingUser) {
-        setCreateStudentError(t("manageStudents.createStudentEmailExists"));
-        setCreatingStudent(false);
-        return;
-      }
-
-      // CRITICAL FIX: Use a temporary Supabase client to create the student.
-      // This prevents the main client (Teacher) from being signed out/switched to the new Student session.
-      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-      const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-
-      const tempSupabase = createClient(supabaseUrl, supabaseAnonKey, {
-        auth: {
-          persistSession: false, // Don't overwrite localStorage
-          autoRefreshToken: false,
-          detectSessionInUrl: false
-        }
-      });
-
-      // Sign up the student using the temp client
-      const { data: signUpData, error: signUpError } = await tempSupabase.auth.signUp({
-        email,
-        password,
-        options: {
-          data: {
-            name,
-            role: "student",
-            teacher_id: appState.currentUser.id,
-          },
-        },
-      });
-
-      if (signUpError) {
-        throw signUpError;
-      }
-
-      const newUser = signUpData?.user;
-
-      if (!newUser) {
-        throw new Error(t("manageStudents.createStudentNoUser"));
-      }
-
-      const profilePayload = {
-        id: newUser.id,
+      await createStudentAccountViaSignup({
         name,
         email,
-        role: "student",
-        student_id: studentId || null,
-        teacher_id: appState.currentUser.id,
-        school_id: appState.currentUser.school_id || null, // Inherit school from teacher
-        approved: true,
-        verified: true,
-      };
-
-      // Insert the student profile using the authenticated teacher's JWT (required by guard_user_insert)
-      const { error: profileError } = await supabase.from("users").upsert([profilePayload]);
-
-      if (profileError) {
-        throw profileError;
-      }
-
-      // Success! Update UI
-      setCreateStudentSuccess({
-        name,
-        email,
+        studentId,
         password,
+        teacherId,
+        schoolId,
       });
 
-      // Don't clear form yet - waiting for user to close or create another
-      await fetchStudents(); // Refresh the list - should work now as Teacher session is intact
-
+      setCreateStudentSuccess({ name, email, password });
+      await fetchStudents();
     } catch (err) {
       console.error("Error creating student:", err);
-      setCreateStudentError(err.message || t("manageStudents.createStudentGenericError"));
+      const message =
+        err?.code === "EMAIL_EXISTS"
+          ? t("manageStudents.createStudentEmailExists")
+          : err?.code === "NO_USER_CREATED"
+            ? t("manageStudents.createStudentNoUser")
+            : err.message || t("manageStudents.createStudentGenericError");
+      setCreateStudentError(message);
     } finally {
       setCreatingStudent(false);
     }
   };
 
-  const fetchStudentPerformance = async (studentId) => {
-    try {
-      // Get student's quiz participation
-      const { data: participations, error: partError } = await supabase
-        .from("session_participants")
-        .select(`
-          id,
-          score,
-          joined_at,
-          quiz_sessions!inner(
-            id,
-            quiz_id,
-            created_at,
-            quizzes(title)
-          )
-        `)
-        .eq("user_id", studentId)
-        .order("joined_at", { ascending: false });
-
-      if (partError) throw partError;
-
-      // Get student's answers
-      const { data: answers, error: ansError } = await supabase
-        .from("quiz_answers")
-        .select("is_correct, points_earned")
-        .in(
-          "participant_id",
-          participations?.map((p) => p.id) || []
-        );
-
-      if (ansError) throw ansError;
-
-      const totalQuizzes = participations?.length || 0;
-      const totalScore = participations?.reduce((sum, p) => sum + (p.score || 0), 0) || 0;
-      const correctAnswers = answers?.filter((a) => a.is_correct).length || 0;
-      const totalAnswers = answers?.length || 0;
-      const accuracy = totalAnswers > 0 ? ((correctAnswers / totalAnswers) * 100).toFixed(1) : 0;
-
-      return {
-        totalQuizzes,
-        totalScore,
-        accuracy,
-        recentQuizzes: participations?.slice(0, 5) || [],
-      };
-    } catch (err) {
-      console.error("Error fetching student performance:", err);
-      return {
-        totalQuizzes: 0,
-        totalScore: 0,
-        accuracy: 0,
-        recentQuizzes: [],
-      };
-    }
-  };
+  const fetchStudentPerformance = useCallback(
+    (studentId) => fetchStudentPerformanceDetails(studentId),
+    [],
+  );
 
   const viewStudentDetails = async (student) => {
     setSelectedStudent(student);
     setShowDetails(true);
-    setIsEditing(false); // Reset editing state
+    setIsEditing(false);
     const performance = await fetchStudentPerformance(student.id);
-    setSelectedStudent((prev) => (prev && prev.id === student.id ? { ...prev, performance } : prev));
+    setSelectedStudent((prev) =>
+      prev && prev.id === student.id ? { ...prev, performance } : prev,
+    );
   };
 
   const handleUpdateStudent = async (event) => {
     event.preventDefault();
+    if (!selectedStudent) return;
     setUpdatingStudent(true);
 
     try {
-      const { error } = await supabase.rpc('update_student_account', {
-        target_user_id: selectedStudent.id,
-        new_name: editForm.name,
-        new_student_id: editForm.studentId,
-        new_password: editForm.password || null
+      await updateStudentAccountRpc({
+        targetUserId: selectedStudent.id,
+        name: editForm.name,
+        studentId: editForm.studentId,
+        password: editForm.password || null,
       });
 
-      if (error) throw error;
-
-      setAlertModal({
-        isOpen: true,
-        title: t("manageStudents.successTitle"),
-        message: t("manageStudents.updateStudentSuccess"),
-        type: "success"
-      });
-
+      showAlert(t("manageStudents.successTitle"), t("manageStudents.updateStudentSuccess"), "success");
       setIsEditing(false);
       await fetchStudents();
 
-      // Update selected student with new details
-      setSelectedStudent(prev => ({
-        ...prev,
-        name: editForm.name,
-        student_id: editForm.studentId
-      }));
+      setSelectedStudent((prev) =>
+        prev
+          ? { ...prev, name: editForm.name, student_id: editForm.studentId }
+          : prev,
+      );
     } catch (err) {
-      setAlertModal({
-        isOpen: true,
-        title: t("manageStudents.errorTitle"),
-        message: t("manageStudents.errorUpdatingStudent") + err.message,
-        type: "error"
-      });
+      showAlert(
+        t("manageStudents.errorTitle"),
+        t("manageStudents.errorUpdatingStudent") + err.message,
+        "error",
+      );
     } finally {
       setUpdatingStudent(false);
     }
@@ -846,104 +570,42 @@ export default function useManageStudents(appState) {
 
   const handleSort = (column) => {
     if (sortColumn === column) {
-      // Toggle direction if clicking the same column
-      setSortDirection(sortDirection === "asc" ? "desc" : "asc");
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
     } else {
-      // Set new column and reset to ascending
       setSortColumn(column);
       setSortDirection("asc");
     }
   };
 
-  const filteredStudents = students
-    .filter((student) => {
-      // Filter logic
-      // 1. If filter is 'unlinked', explicitly show only unlinked students
-      //    that share the same school_id as the current teacher
-      if (filterStatus === "unlinked") {
-        const isUnlinked = student.teacher_id === null;
-        if (!isUnlinked) return false;
+  const { myStudents, unlinkedStudents, pendingStudents } = useMemo(
+    () => splitPendingStudents(students, teacherId, schoolId),
+    [students, teacherId, schoolId],
+  );
 
-        // Only show unlinked students from the same school
-        const teacherSchoolId = appState.currentUser?.school_id;
-        if (teacherSchoolId && student.school_id !== teacherSchoolId) return false;
-
-        // Apply search if needed
-        return (
-          student.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          student.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          student.student_id?.toLowerCase().includes(searchTerm.toLowerCase())
-        );
-      }
-
-      // 2. For all other filters, show ONLY my students
-      if (student.teacher_id !== appState.currentUser.id) {
-        return false;
-      }
-
-      const matchesSearch =
-        student.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        student.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        student.student_id?.toLowerCase().includes(searchTerm.toLowerCase());
-
-      const matchesFilter =
-        filterStatus === "my_students" ||
-        (filterStatus === "approved" && student.approved && student.verified) ||
-        (filterStatus === "pending" && !student.approved) ||
-        (filterStatus === "unverified" && !student.verified);
-
-      return matchesSearch && matchesFilter;
-    })
-    .sort((a, b) => {
-      let valueA, valueB;
-
-      switch (sortColumn) {
-        case "name":
-          valueA = (a.name || "").toLowerCase();
-          valueB = (b.name || "").toLowerCase();
-          break;
-        case "studentId":
-          valueA = (a.student_id || "").toLowerCase();
-          valueB = (b.student_id || "").toLowerCase();
-          break;
-        case "joined":
-          valueA = new Date(a.created_at).getTime();
-          valueB = new Date(b.created_at).getTime();
-          break;
-        case "quizzesTaken":
-          valueA = quizCounts[a.id] || 0;
-          valueB = quizCounts[b.id] || 0;
-          break;
-        default:
-          return 0;
-      }
-
-      if (valueA < valueB) return sortDirection === "asc" ? -1 : 1;
-      if (valueA > valueB) return sortDirection === "asc" ? 1 : -1;
-      return 0;
-    });
-
-  const myStudents = students.filter(s => s.teacher_id === appState.currentUser?.id);
-  const unlinkedStudents = students.filter(s =>
-    s.teacher_id === null &&
-    s.school_id === appState.currentUser?.school_id
+  const filteredStudents = useMemo(
+    () =>
+      filterAndSortStudents(students, {
+        activeTab: filterStatus,
+        statusFilter: filterStatus,
+        teacherId,
+        schoolId,
+        searchQuery: searchTerm,
+        sortBy: sortColumn,
+        sortOrder: sortDirection,
+        quizCounts,
+      }),
+    [students, filterStatus, teacherId, schoolId, searchTerm, sortColumn, sortDirection, quizCounts],
   );
 
   const validSelectableIds = new Set(
-    getSelectableStudentIds(
-      students,
-      filterStatus,
-      appState.currentUser?.id,
-      appState.currentUser?.school_id,
-    ),
+    getSelectableStudentIds(students, filterStatus, teacherId, schoolId),
   );
   const effectiveSelectedStudentIds = pruneSelectedIds(selectedStudentIds, validSelectableIds);
-
   const visibleSelectableIds = getSelectableStudentIds(
     filteredStudents,
     filterStatus,
-    appState.currentUser?.id,
-    appState.currentUser?.school_id,
+    teacherId,
+    schoolId,
   );
   const selectionState = getSelectionState(effectiveSelectedStudentIds, visibleSelectableIds);
 
@@ -959,7 +621,7 @@ export default function useManageStudents(appState) {
 
   const toggleSelectAllVisible = () => {
     setSelectedStudentIds((prev) =>
-      toggleSelectAllVisibleDomain(pruneSelectedIds(prev, validSelectableIds), visibleSelectableIds)
+      toggleSelectAllVisibleDomain(pruneSelectedIds(prev, validSelectableIds), visibleSelectableIds),
     );
     lastSelectedIdRef.current = null;
   };
@@ -968,6 +630,14 @@ export default function useManageStudents(appState) {
     setSelectedStudentIds(new Set());
     lastSelectedIdRef.current = null;
   };
+
+  const exportStudentsCsv = useCallback(
+    (filename = "students.csv") => {
+      const { headers, rows } = buildStudentExportRows(filteredStudents, quizCounts);
+      downloadCsvFile(filename, headers, rows);
+    },
+    [filteredStudents, quizCounts],
+  );
 
   return {
     students, myStudents, unlinkedStudents, pendingStudents, quizCounts, searchTerm, setSearchTerm,
@@ -985,6 +655,6 @@ export default function useManageStudents(appState) {
     fetchStudents, handleLink, handleBulkLink, handleUnlink, handleBulkUnlink, handleApprove, handleReject,
     handleDelete, resetCreateStudentState, closeCreateStudentModal,
     handleCreateStudent, fetchStudentPerformance, viewStudentDetails,
-    handleUpdateStudent, handleSort,
+    handleUpdateStudent, handleSort, exportStudentsCsv,
   };
 }

@@ -1,5 +1,5 @@
 import React from "react";
-import { SkipForward, Trophy, X, AlertTriangle, ShieldCheck, Zap, Clock } from "lucide-react";
+import { SkipForward, Trophy, X, AlertTriangle, ShieldCheck, Clock } from "lucide-react";
 import MediaDisplay from "./MediaDisplay";
 import AnswerOptionsGrid from "./AnswerOptionsGrid";
 import Leaderboard from "./Leaderboard";

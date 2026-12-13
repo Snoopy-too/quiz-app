@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { supabase } from "../supabaseClient";
 import { useTranslation } from "react-i18next";
 
@@ -35,54 +35,24 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
   const [showStudentPerformance, setShowStudentPerformance] = useState(false);
   const [teacherName, setTeacherName] = useState("");
   const hasLoadedStudentPerformanceRef = useRef(null);
+  const onClearInitialQuizIdRef = useRef(onClearInitialQuizId);
   const teacherScopeKey = teacherId || "__self__";
 
   useEffect(() => {
-    if (teacherId) {
-      supabase
-        .from("users")
-        .select("name")
-        .eq("id", teacherId)
-        .single()
-        .then(({ data }) => {
-          if (data) setTeacherName(data.name);
-        });
-    } else {
+    onClearInitialQuizIdRef.current = onClearInitialQuizId;
+  }, [onClearInitialQuizId]);
+
+  // Reset scoped state cleanly when switching viewed teacher without synchronous setState in effects
+  const [syncedScopeKey, setSyncedScopeKey] = useState(teacherScopeKey);
+  if (syncedScopeKey !== teacherScopeKey) {
+    setSyncedScopeKey(teacherScopeKey);
+    setStudentPerformance([]);
+    if (!teacherId) {
       setTeacherName("");
     }
-  }, [teacherId]);
+  }
 
-  useEffect(() => {
-    hasLoadedStudentPerformanceRef.current = null;
-    setStudentPerformance([]);
-    fetchTeacherQuizzes();
-  }, [teacherId]);
-
-  useEffect(() => {
-    if (!showStudentPerformance) return;
-    if (hasLoadedStudentPerformanceRef.current === teacherScopeKey) return;
-    fetchStudentPerformance();
-  }, [showStudentPerformance, teacherScopeKey]);
-
-  useEffect(() => {
-    if (initialQuizId && quizzes.length > 0) {
-      const quiz = quizzes.find(q => q.id === initialQuizId);
-      if (quiz) {
-        handleQuizSelect(quiz);
-        if (onClearInitialQuizId) {
-          onClearInitialQuizId();
-        }
-      }
-    }
-  }, [initialQuizId, quizzes]);
-
-  useEffect(() => {
-    const handleClickOutside = () => setOpenMenuId(null);
-    document.addEventListener("click", handleClickOutside);
-    return () => document.removeEventListener("click", handleClickOutside);
-  }, []);
-
-  const fetchStudentPerformance = async () => {
+  const fetchStudentPerformance = useCallback(async () => {
     setStudentPerformanceLoading(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -247,9 +217,9 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
     } finally {
       setStudentPerformanceLoading(false);
     }
-  };
+  }, [teacherId]);
 
-  const fetchTeacherQuizzes = async () => {
+  const fetchTeacherQuizzes = useCallback(async () => {
     try {
       const { data: user } = await supabase.auth.getUser();
       if (!user?.user) return;
@@ -314,9 +284,9 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
       setError(err.message);
       setLoading(false);
     }
-  };
+  }, [teacherId]);
 
-  const fetchQuizStatistics = async (quizId) => {
+  const fetchQuizStatistics = useCallback(async (quizId) => {
     try {
       setLoading(true);
 
@@ -561,12 +531,74 @@ export function useReports({ setView, initialQuizId, onClearInitialQuizId, teach
       setError(err.message);
       setLoading(false);
     }
-  };
+  }, []);
 
-  const handleQuizSelect = (quiz) => {
+  const handleQuizSelect = useCallback((quiz) => {
     setSelectedQuiz(quiz);
     fetchQuizStatistics(quiz.id);
-  };
+  }, [fetchQuizStatistics]);
+
+  useEffect(() => {
+    if (!teacherId) return undefined;
+    let cancelled = false;
+    supabase
+      .from("users")
+      .select("name")
+      .eq("id", teacherId)
+      .single()
+      .then(({ data }) => {
+        if (!cancelled && data) setTeacherName(data.name);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [teacherId]);
+
+  useEffect(() => {
+    hasLoadedStudentPerformanceRef.current = null;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchTeacherQuizzes();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [teacherId, fetchTeacherQuizzes]);
+
+  useEffect(() => {
+    if (!showStudentPerformance) return undefined;
+    if (hasLoadedStudentPerformanceRef.current === teacherScopeKey) return undefined;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) fetchStudentPerformance();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [showStudentPerformance, teacherScopeKey, fetchStudentPerformance]);
+
+  useEffect(() => {
+    if (!initialQuizId || quizzes.length === 0) return undefined;
+    const quiz = quizzes.find(q => q.id === initialQuizId);
+    if (!quiz) return undefined;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      handleQuizSelect(quiz);
+      if (onClearInitialQuizIdRef.current) {
+        onClearInitialQuizIdRef.current();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialQuizId, quizzes, handleQuizSelect]);
+
+  useEffect(() => {
+    const handleClickOutside = () => setOpenMenuId(null);
+    document.addEventListener("click", handleClickOutside);
+    return () => document.removeEventListener("click", handleClickOutside);
+  }, []);
 
   const handleStudentSelect = (student) => {
     setView('student-report', { studentId: student.studentId });

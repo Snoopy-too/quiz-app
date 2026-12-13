@@ -1,10 +1,32 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { supabase } from "../../supabaseClient";
 import { X, Trash2, CheckCircle, Clock, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge, Button, IconButton, Spinner } from "../ui";
 import ConfirmModal from "../common/ConfirmModal";
 import AlertModal from "../common/AlertModal";
+
+const ASSIGNMENT_COLUMNS = `
+          id,
+          status,
+          score,
+          deadline,
+          completed_at,
+          student_id,
+          users!quiz_assignments_student_id_fkey (
+            name,
+            email,
+            student_id
+          )
+        `;
+
+function queryQuizAssignments(quizId) {
+    return supabase
+        .from("quiz_assignments")
+        .select(ASSIGNMENT_COLUMNS)
+        .eq("quiz_id", quizId)
+        .order("id", { ascending: false });
+}
 
 export default function QuizAssignmentsModal({
     isOpen,
@@ -19,41 +41,38 @@ export default function QuizAssignmentsModal({
     const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: "", message: "", onConfirm: null });
     const [alertModal, setAlertModal] = useState({ isOpen: false, title: "", message: "", type: "info" });
 
-    const fetchAssignments = async () => {
+    // Manual refresh (refresh button / after unassign)
+    const fetchAssignments = useCallback(async () => {
+        if (!quizId) return;
         setLoading(true);
-        try {
-            const { data, error: fetchError } = await supabase
-                .from("quiz_assignments")
-                .select(`
-          id,
-          status,
-          score,
-          deadline,
-          completed_at,
-          student_id,
-          users!quiz_assignments_student_id_fkey (
-            name,
-            email,
-            student_id
-          )
-        `)
-                .eq("quiz_id", quizId)
-                .order("id", { ascending: false });
+        const { data, error: fetchError } = await queryQuizAssignments(quizId);
+        if (fetchError) setError(fetchError.message);
+        else setAssignments(data || []);
+        setLoading(false);
+    }, [quizId]);
 
-            if (fetchError) throw fetchError;
-            setAssignments(data || []);
-        } catch (err) {
-            setError(err.message);
-        } finally {
-            setLoading(false);
-        }
-    };
+    // Show the spinner whenever the modal is (re)opened for a quiz, using the
+    // "adjust state while rendering" pattern instead of a synchronous effect.
+    const openKey = isOpen && quizId ? quizId : null;
+    const [loadedKey, setLoadedKey] = useState(null);
+    if (openKey !== loadedKey) {
+        setLoadedKey(openKey);
+        if (openKey) setLoading(true);
+    }
 
     useEffect(() => {
-        if (isOpen && quizId) {
-            fetchAssignments();
-        }
-    }, [isOpen, quizId]);
+        if (!openKey) return undefined;
+        let cancelled = false;
+        queryQuizAssignments(openKey).then(({ data, error: fetchError }) => {
+            if (cancelled) return;
+            if (fetchError) setError(fetchError.message);
+            else setAssignments(data || []);
+            setLoading(false);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [openKey]);
 
     const handleUnassign = (assignmentId, studentName) => {
         setConfirmModal({
@@ -78,7 +97,7 @@ export default function QuizAssignmentsModal({
 
                     if (deleteError) throw deleteError;
 
-                    setConfirmModal({ ...confirmModal, isOpen: false });
+                    setConfirmModal((prev) => ({ ...prev, isOpen: false }));
                     // Refresh list
                     fetchAssignments();
                     setAlertModal({
@@ -88,7 +107,7 @@ export default function QuizAssignmentsModal({
                         type: "success"
                     });
                 } catch (err) {
-                    setConfirmModal({ ...confirmModal, isOpen: false });
+                    setConfirmModal((prev) => ({ ...prev, isOpen: false }));
                     setAlertModal({
                         isOpen: true,
                         title: t("common.error"),
@@ -237,7 +256,7 @@ export default function QuizAssignmentsModal({
                 title={confirmModal.title}
                 message={confirmModal.message}
                 onConfirm={confirmModal.onConfirm}
-                onCancel={() => setConfirmModal({ ...confirmModal, isOpen: false })}
+                onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
                 confirmStyle="danger"
             />
 
@@ -246,7 +265,7 @@ export default function QuizAssignmentsModal({
                 title={alertModal.title}
                 message={alertModal.message}
                 type={alertModal.type}
-                onClose={() => setAlertModal({ ...alertModal, isOpen: false })}
+                onClose={() => setAlertModal((prev) => ({ ...prev, isOpen: false }))}
             />
         </div>
     );

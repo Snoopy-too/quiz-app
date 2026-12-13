@@ -1,4 +1,4 @@
-import React, { useState, useId } from "react";
+import React, { useState } from "react";
 import { Users, School, UserCheck, AlertCircle, CheckCircle2 } from "lucide-react";
 import { supabase } from "../../supabaseClient";
 import { bulkEditUsersSchema } from "../../schemas/bulkEdit";

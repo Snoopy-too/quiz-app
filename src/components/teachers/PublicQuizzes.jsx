@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { supabase } from "../../supabaseClient";
@@ -60,14 +60,117 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
     loading: false
   });
 
+  const currentUserId = appState.currentUser?.id || null;
+  const currentSchoolId = appState.currentUser?.school_id || null;
+
+  // Fetch quizzes that the current user has imported (have source_quiz_id)
+  const fetchImportedQuizzes = useCallback(async (userId) => {
+    try {
+      const { data, error: fetchError } = await supabase
+        .from("quizzes")
+        .select("id, source_quiz_id, imported_at")
+        .eq("created_by", userId)
+        .not("source_quiz_id", "is", null)
+        .order("imported_at", { ascending: true });
+
+      if (fetchError) throw fetchError;
+
+      // Create a map of source_quiz_id -> imported quiz info
+      const importedMap = {};
+      (data || []).forEach((quiz) => {
+        importedMap[quiz.source_quiz_id] = {
+          importedQuizId: quiz.id,
+          importedAt: quiz.imported_at
+        };
+      });
+      return importedMap;
+    } catch (err) {
+      console.error("Error fetching imported quizzes:", err.message);
+      return {};
+    }
+  }, []);
+
+  const fetchThemes = useCallback(async () => {
+    try {
+      const { data, error: themeError } = await supabase
+        .from("themes")
+        .select("id, name, background_image_url, primary_color, secondary_color, text_color");
+
+      if (themeError) throw themeError;
+
+      const mapped = {};
+      (data || []).forEach((theme) => {
+        mapped[theme.id] = theme;
+      });
+
+      return mapped;
+    } catch (err) {
+      console.error("Error fetching themes:", err.message);
+      return {};
+    }
+  }, []);
+
+  const fetchPublicQuizzesRaw = useCallback(async (userId) => {
+    try {
+      let query = supabase
+        .from("quizzes")
+        .select(`
+          id,
+          title,
+          theme_id,
+          background_image_url,
+          created_at,
+          updated_at,
+          created_by,
+          is_public,
+          is_global,
+          users!quizzes_created_by_fkey(name, email, avatar_url, school_id),
+          questions(count)
+        `)
+        .eq("is_public", true)
+        .order("created_at", { ascending: false });
+
+      if (viewType === "global") {
+        query = query.eq("is_global", true);
+      }
+
+      const { data, error: fetchError } = await query;
+
+      if (fetchError) throw fetchError;
+
+      const quizzesWithCount = (data || [])
+        .filter((quiz) => {
+          if (viewType === "global") {
+            return quiz.is_global === true;
+          }
+          if (currentSchoolId) {
+            return quiz.users?.school_id === currentSchoolId;
+          }
+          return quiz.created_by === userId;
+        })
+        .map((quiz) => ({
+          ...quiz,
+          questionCount: quiz.questions?.[0]?.count ?? (Array.isArray(quiz.questions) ? quiz.questions.length : 0),
+          creatorName: quiz.users?.name || quiz.users?.email || "Unknown",
+          creatorAvatar: quiz.users?.avatar_url || null,
+          isOwnQuiz: quiz.created_by === userId
+        }));
+
+      return { quizzes: quizzesWithCount, error: null };
+    } catch (err) {
+      return { quizzes: [], error: err };
+    }
+  }, [viewType, currentSchoolId]);
+
   useEffect(() => {
     let cancelled = false;
 
     const init = async () => {
+      if (cancelled) return;
       setLoading(true);
       setError(null);
 
-      let userId = appState.currentUser?.id || null;
+      let userId = currentUserId;
       if (!userId) {
         const { data: user } = await supabase.auth.getUser();
         userId = user?.user?.id || null;
@@ -102,112 +205,11 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
       setLoading(false);
     };
 
-    init();
+    Promise.resolve().then(init);
     return () => {
       cancelled = true;
     };
-  }, [viewType, appState.currentUser?.school_id, appState.currentUser?.id]);
-
-  // Fetch quizzes that the current user has imported (have source_quiz_id)
-  const fetchImportedQuizzes = async (userId) => {
-    try {
-      const { data, error: fetchError } = await supabase
-        .from("quizzes")
-        .select("id, source_quiz_id, imported_at")
-        .eq("created_by", userId)
-        .not("source_quiz_id", "is", null)
-        .order("imported_at", { ascending: true });
-
-      if (fetchError) throw fetchError;
-
-      // Create a map of source_quiz_id -> imported quiz info
-      const importedMap = {};
-      (data || []).forEach((quiz) => {
-        importedMap[quiz.source_quiz_id] = {
-          importedQuizId: quiz.id,
-          importedAt: quiz.imported_at
-        };
-      });
-      return importedMap;
-    } catch (err) {
-      console.error("Error fetching imported quizzes:", err.message);
-      return {};
-    }
-  };
-
-  const fetchThemes = async () => {
-    try {
-      const { data, error: themeError } = await supabase
-        .from("themes")
-        .select("id, name, background_image_url, primary_color, secondary_color, text_color");
-
-      if (themeError) throw themeError;
-
-      const mapped = {};
-      (data || []).forEach((theme) => {
-        mapped[theme.id] = theme;
-      });
-
-      return mapped;
-    } catch (err) {
-      console.error("Error fetching themes:", err.message);
-      return {};
-    }
-  };
-
-  const fetchPublicQuizzesRaw = async (userId) => {
-    try {
-      let query = supabase
-        .from("quizzes")
-        .select(`
-          id,
-          title,
-          theme_id,
-          background_image_url,
-          created_at,
-          updated_at,
-          created_by,
-          is_public,
-          is_global,
-          users!quizzes_created_by_fkey(name, email, avatar_url, school_id),
-          questions(count)
-        `)
-        .eq("is_public", true)
-        .order("created_at", { ascending: false });
-
-      if (viewType === "global") {
-        query = query.eq("is_global", true);
-      }
-
-      const { data, error: fetchError } = await query;
-
-      if (fetchError) throw fetchError;
-
-      const currentSchoolId = appState.currentUser?.school_id;
-
-      const quizzesWithCount = (data || [])
-        .filter((quiz) => {
-          if (viewType === "global") {
-            return quiz.is_global === true;
-          }
-          if (currentSchoolId) {
-            return quiz.users?.school_id === currentSchoolId;
-          }
-          return quiz.created_by === userId;
-        })
-        .map((quiz) => ({
-          ...quiz,
-          questionCount: quiz.questions?.[0]?.count ?? (Array.isArray(quiz.questions) ? quiz.questions.length : 0),
-          creatorName: quiz.users?.name || quiz.users?.email || "Unknown",
-          creatorAvatar: quiz.users?.avatar_url || null,
-          isOwnQuiz: quiz.created_by === userId
-        }));
-
-      return { quizzes: quizzesWithCount, error: null };
-    } catch (err) {
-      return { quizzes: [], error: err };
-    }
-  };
+  }, [currentUserId, fetchThemes, fetchImportedQuizzes, fetchPublicQuizzesRaw, t]);
 
   const handleImportQuiz = (quizId) => {
     setConfirmModal({
@@ -216,7 +218,7 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
       message: t('publicQuizzes.importQuizConfirm'),
       onConfirm: async () => {
         await importQuiz(quizId);
-        setConfirmModal({ ...confirmModal, isOpen: false });
+        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
       }
     });
   };
@@ -823,7 +825,7 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
         title={alertModal.title}
         message={alertModal.message}
         type={alertModal.type}
-        onClose={() => setAlertModal({ ...alertModal, isOpen: false })}
+        onClose={() => setAlertModal((prev) => ({ ...prev, isOpen: false }))}
       />
 
       <ConfirmModal
@@ -831,7 +833,7 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
         title={confirmModal.title}
         message={confirmModal.message}
         onConfirm={confirmModal.onConfirm}
-        onCancel={() => setConfirmModal({ ...confirmModal, isOpen: false })}
+        onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
         confirmStyle="primary"
       />
 

@@ -158,26 +158,14 @@ export function useJoinQuiz({ userId, isApproved, onSuccess, onError }: UseJoinQ
           const typedMyTeams = (myTeams || []) as TeamCandidate[];
 
           if (typedMyTeams.length > 0) {
-            let activeTeamIds: string[] = [];
-            try {
-              const { data: rpcData, error: rpcError } = await supabase.rpc(
-                "get_active_teams_for_session",
-                { p_session_id: session.id },
-              );
-              if (rpcError) throw rpcError;
-              activeTeamIds = ((rpcData || []) as Array<{ team_id: string }>).map(
-                (item) => item.team_id,
-              );
-            } catch {
-              const { data: sessionParticipants } = await supabase
-                .from("session_participants")
-                .select("team_id")
-                .eq("session_id", session.id)
-                .eq("is_team_entry", true);
-              activeTeamIds = ((sessionParticipants || []) as Array<{ team_id: string | null }>)
-                .map((p) => p.team_id)
-                .filter((id): id is string => Boolean(id));
-            }
+            const { data: sessionParticipants } = await supabase
+              .from("session_participants")
+              .select("team_id")
+              .eq("session_id", session.id)
+              .eq("is_team_entry", true);
+            const activeTeamIds = ((sessionParticipants || []) as Array<{ team_id: string | null }>)
+              .map((p) => p.team_id)
+              .filter((id): id is string => Boolean(id));
 
             const myActiveTeams = typedMyTeams.filter((team) =>
               activeTeamIds.includes(team.team_id),

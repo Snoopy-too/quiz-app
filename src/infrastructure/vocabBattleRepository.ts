@@ -296,7 +296,7 @@ export async function createVocabList(params: {
       school_id: params.schoolId,
       title: validated.title,
       description: validated.description || null,
-      items: validated.items as unknown as Json,
+      items: validated.items as unknown as Json[],
       is_shared_school: validated.is_shared_school,
       source_list_id: params.sourceListId ?? null,
     })
@@ -318,7 +318,7 @@ export async function updateVocabList(params: {
     .update({
       title: validated.title,
       description: validated.description || null,
-      items: validated.items as unknown as Json,
+      items: validated.items as unknown as Json[],
       is_shared_school: validated.is_shared_school,
     })
     .eq("id", params.listId)

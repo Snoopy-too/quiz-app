@@ -314,7 +314,6 @@ function AssignedQuizzesRoute() {
 }
 
 function AssignedQuizTakingRoute() {
-  const { appState } = useAppAuth();
   const setView = useLegacySetView();
   const { assignmentId } = useParams();
   const [searchParams] = useSearchParams();
@@ -322,7 +321,6 @@ function AssignedQuizTakingRoute() {
     <LazyWrap>
       <AssignedQuizTaking
         assignmentId={assignmentId}
-        appState={appState}
         setView={setView}
         viewResults={searchParams.get("results") === "1"}
       />
@@ -446,7 +444,6 @@ function ReportsRoute() {
 }
 
 function StudentReportRoute() {
-  const { appState } = useAppAuth();
   const setView = useLegacySetView();
   const { studentId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -458,7 +455,6 @@ function StudentReportRoute() {
     <StudentReport
       setView={setView}
       studentId={studentId}
-      appState={appState}
       initialAttemptId={initialAttemptId}
       initialAttemptType={initialAttemptType}
       onClearInitialAttempt={() => {
@@ -492,8 +488,7 @@ function SuperAdminDashboardRoute() {
 
 function SettingsRoute() {
   const { appState, setAppState } = useAppAuth();
-  const setView = useLegacySetView();
-  return <Settings setView={setView} appState={appState} setAppState={setAppState} />;
+  return <Settings appState={appState} setAppState={setAppState} />;
 }
 
 function VocabBattleManagerRoute() {

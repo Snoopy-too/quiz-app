@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { supabase } from "../../supabaseClient";
 import { ChevronLeft, ChevronRight, Clock, AlertTriangle, CheckCircle, XCircle, Send, Loader2, Heart, Spade, Diamond, Club, Calendar } from "lucide-react";
@@ -14,7 +14,17 @@ const answerStyles = [
   { bg: "bg-green-500", hover: "hover:bg-green-600", ring: "ring-green-300", icon: Club },
 ];
 
-export default function AssignedQuizTaking({ assignmentId, appState, setView, viewResults = false }) {
+function readSavedExpiredQuestions(assignmentId) {
+  if (!assignmentId) return {};
+  try {
+    const saved = sessionStorage.getItem(`quizapp_expired_assignment_q_${assignmentId}`);
+    return saved ? JSON.parse(saved) : {};
+  } catch {
+    return {};
+  }
+}
+
+export default function AssignedQuizTaking({ assignmentId, setView, viewResults = false }) {
   const { t } = useTranslation();
   const [assignment, setAssignment] = useState(null);
   const [quiz, setQuiz] = useState(null);
@@ -23,163 +33,57 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
   const [answers, setAnswers] = useState({}); // { questionId: { optionIndex, isCorrect, timeTaken } }
   const submittingRef = useRef({});
   const submitQuizRef = useRef(null);
-  const [expiredQuestions, setExpiredQuestions] = useState(() => {
-    if (!assignmentId) return {};
-    try {
-      const saved = sessionStorage.getItem(`quizapp_expired_assignment_q_${assignmentId}`);
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
+  const timeLeftRef = useRef(null);
+  const [expiredQuestions, setExpiredQuestions] = useState(() => readSavedExpiredQuestions(assignmentId));
+  const [syncedAssignmentId, setSyncedAssignmentId] = useState(assignmentId);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const [startTime, setStartTime] = useState(null);
-  const [, setQuestionStartTime] = useState(null);
   const [showResults, setShowResults] = useState(viewResults);
   const [alertModal, setAlertModal] = useState({ isOpen: false, title: "", message: "", type: "info" });
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: "", message: "", onConfirm: null });
   const [deadlineRemaining, setDeadlineRemaining] = useState(null);
   const [timeLeft, setTimeLeft] = useState(null); // Per-question timer
   const [showOptions, setShowOptions] = useState(false); // Valid for "Read Time"
+  const [syncedQuestionPhaseKey, setSyncedQuestionPhaseKey] = useState("");
 
-  useEffect(() => {
-    if (assignmentId) {
-      try {
-        const saved = sessionStorage.getItem(`quizapp_expired_assignment_q_${assignmentId}`);
-        setExpiredQuestions(saved ? JSON.parse(saved) : {});
-      } catch {
-        setExpiredQuestions({});
-      }
-      loadAssignment();
+  if (syncedAssignmentId !== assignmentId) {
+    setSyncedAssignmentId(assignmentId);
+    setExpiredQuestions(readSavedExpiredQuestions(assignmentId));
+    setSyncedQuestionPhaseKey("");
+  }
+
+  const activeQuestion = questions[currentQuestionIndex] || null;
+  const activeQuestionId = activeQuestion?.id ?? null;
+  const isActiveQuestionAnswered = Boolean(activeQuestionId && answers[activeQuestionId]);
+  const isActiveQuestionExpired = Boolean(activeQuestionId && expiredQuestions[activeQuestionId]);
+  const questionPhaseKey = activeQuestionId
+    ? `${activeQuestionId}:${isActiveQuestionAnswered ? "a" : isActiveQuestionExpired ? "e" : "p"}`
+    : "";
+
+  if (syncedQuestionPhaseKey !== questionPhaseKey) {
+    setSyncedQuestionPhaseKey(questionPhaseKey);
+    if (!activeQuestion) {
+      setShowOptions(false);
+      setTimeLeft(null);
+    } else if (!isActiveQuestionAnswered && !isActiveQuestionExpired) {
+      setShowOptions(false);
+      setTimeLeft(activeQuestion.time_limit || 20);
+    } else if (isActiveQuestionExpired && !isActiveQuestionAnswered) {
+      setShowOptions(true);
+      setTimeLeft(0);
+    } else {
+      setShowOptions(true);
+      setTimeLeft(null);
     }
-  }, [assignmentId]);
+  }
 
-  // Deadline countdown timer (30s ticks when >2 min remain, 1s ticks in final 2 min, paused when hidden)
   useEffect(() => {
-    if (loading || !assignment?.deadline || showResults || submitting) return;
+    timeLeftRef.current = timeLeft;
+  }, [timeLeft]);
 
-    const deadlineMs = new Date(assignment.deadline).getTime();
-    if (!Number.isFinite(deadlineMs)) return;
-
-    let timerId = null;
-    let cancelled = false;
-    const TWO_MINUTES_MS = 2 * 60 * 1000;
-    const COARSE_TICK_MS = 30 * 1000;
-    const FINE_TICK_MS = 1000;
-
-    const scheduleNext = (diff) => {
-      if (cancelled) return;
-      if (typeof document !== "undefined" && document.hidden) return;
-      const delay =
-        diff > TWO_MINUTES_MS
-          ? Math.min(COARSE_TICK_MS, Math.max(FINE_TICK_MS, diff - TWO_MINUTES_MS))
-          : FINE_TICK_MS;
-      timerId = setTimeout(tick, delay);
-    };
-
-    const tick = () => {
-      if (cancelled) return;
-      const diff = deadlineMs - Date.now();
-
-      if (diff <= 0) {
-        setDeadlineRemaining(0);
-        // Auto-submit using ref so latest answers/questions/startTime are used
-        submitQuizRef.current?.();
-        return;
-      }
-
-      setDeadlineRemaining(diff);
-      scheduleNext(diff);
-    };
-
-    const handleVisibilityChange = () => {
-      if (cancelled) return;
-      if (timerId) {
-        clearTimeout(timerId);
-        timerId = null;
-      }
-      if (!document.hidden) {
-        tick();
-      }
-    };
-
-    tick();
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-
-    return () => {
-      cancelled = true;
-      if (timerId) clearTimeout(timerId);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [loading, assignment?.deadline, showResults, submitting]);
-
-  // Question timer & Reading Delay Logic
-  useEffect(() => {
-    if (questions.length > 0 && currentQuestionIndex >= 0) {
-      const currentQ = questions[currentQuestionIndex];
-      const isAnswered = Boolean(currentQ && answers[currentQ.id]);
-      const isExpired = Boolean(currentQ && expiredQuestions[currentQ.id]);
-
-      if (currentQ && !isAnswered && !isExpired) {
-        // Start reading phase
-        setShowOptions(false);
-        setTimeLeft(currentQ.time_limit || 20); // Initialize timer but don't count down yet
-
-        const delay = setTimeout(() => {
-          setShowOptions(true);
-          setQuestionStartTime(Date.now()); // Start "answering time" now
-        }, 3000); // 3 seconds reading time
-
-        return () => clearTimeout(delay);
-      } else if (currentQ && isExpired && !isAnswered) {
-        // Already expired — keep options disabled and time at 0
-        setShowOptions(true);
-        setTimeLeft(0);
-      } else {
-        // Already answered or invalid
-        setShowOptions(true);
-        setTimeLeft(null);
-      }
-    }
-  }, [currentQuestionIndex, questions, answers, expiredQuestions]);
-
-  // Countdown Effect (does not tear down on every tick)
-  const countdownActive = showOptions && !showResults && timeLeft !== null && timeLeft > 0;
-  useEffect(() => {
-    if (!countdownActive) return;
-
-    const timer = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev === null || prev <= 1) {
-          clearInterval(timer);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [countdownActive]);
-
-  // Record question expiration in sessionStorage so navigating away/back cannot reset timer
-  useEffect(() => {
-    if (!showOptions || showResults || timeLeft !== 0) return;
-    const qId = questions[currentQuestionIndex]?.id;
-    if (!qId || answers[qId] || expiredQuestions[qId]) return;
-    setExpiredQuestions((prev) => {
-      const next = { ...prev, [qId]: true };
-      try {
-        sessionStorage.setItem(`quizapp_expired_assignment_q_${assignmentId}`, JSON.stringify(next));
-      } catch {
-        // Ignore storage error
-      }
-      return next;
-    });
-  }, [showOptions, showResults, timeLeft, questions, currentQuestionIndex, answers, expiredQuestions, assignmentId]);
-
-  const fetchOrderedAssignmentQuestions = async (assignmentData) => {
+  const fetchOrderedAssignmentQuestions = useCallback(async (assignmentData) => {
     const questionOrder = assignmentData.question_order || [];
     let { data: questionsData, error: questionsError } = await supabase.rpc(
       "get_student_assignment_questions",
@@ -222,9 +126,33 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
     }
 
     return sortedQuestions;
-  };
+  }, []);
 
-  const loadAssignment = async () => {
+  const loadCompletedResults = useCallback(async (assignmentData) => {
+    // Load questions and answers for results view
+    const sortedQuestions = await fetchOrderedAssignmentQuestions(assignmentData);
+    setQuestions(sortedQuestions);
+
+    const { data: existingAnswers } = await supabase
+      .from("assignment_answers")
+      .select("*")
+      .eq("assignment_id", assignmentData.id);
+
+    if (existingAnswers) {
+      const answersMap = {};
+      existingAnswers.forEach(a => {
+        answersMap[a.question_id] = {
+          optionIndex: a.selected_option_index,
+          isCorrect: a.is_correct,
+          timeTaken: a.time_taken,
+          pointsEarned: a.points_earned
+        };
+      });
+      setAnswers(answersMap);
+    }
+  }, [fetchOrderedAssignmentQuestions]);
+
+  const loadAssignment = useCallback(async () => {
     setLoading(true);
     try {
       // Fetch assignment with quiz data
@@ -315,7 +243,6 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
         Math.max(0, sortedQuestions.length - 1)
       );
       setStartTime(assignmentData.started_at ? new Date(assignmentData.started_at) : new Date());
-      setQuestionStartTime(Date.now());
       setCurrentQuestionIndex(safeIndex);
 
       // Initialize timeLeft for the first loaded question if not answered
@@ -336,31 +263,125 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
     } finally {
       setLoading(false);
     }
-  };
+  }, [assignmentId, viewResults, t, loadCompletedResults, fetchOrderedAssignmentQuestions]);
 
-  const loadCompletedResults = async (assignmentData) => {
-    // Load questions and answers for results view
-    const sortedQuestions = await fetchOrderedAssignmentQuestions(assignmentData);
-    setQuestions(sortedQuestions);
+  useEffect(() => {
+    if (!assignmentId) return undefined;
 
-    const { data: existingAnswers } = await supabase
-      .from("assignment_answers")
-      .select("*")
-      .eq("assignment_id", assignmentData.id);
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        loadAssignment();
+      }
+    });
 
-    if (existingAnswers) {
-      const answersMap = {};
-      existingAnswers.forEach(a => {
-        answersMap[a.question_id] = {
-          optionIndex: a.selected_option_index,
-          isCorrect: a.is_correct,
-          timeTaken: a.time_taken,
-          pointsEarned: a.points_earned
-        };
-      });
-      setAnswers(answersMap);
-    }
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [assignmentId, loadAssignment]);
+
+  // Deadline countdown timer (30s ticks when >2 min remain, 1s ticks in final 2 min, paused when hidden)
+  useEffect(() => {
+    if (loading || !assignment?.deadline || showResults || submitting) return;
+
+    const deadlineMs = new Date(assignment.deadline).getTime();
+    if (!Number.isFinite(deadlineMs)) return;
+
+    let timerId = null;
+    let cancelled = false;
+    const TWO_MINUTES_MS = 2 * 60 * 1000;
+    const COARSE_TICK_MS = 30 * 1000;
+    const FINE_TICK_MS = 1000;
+
+    const scheduleNext = (diff) => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const delay =
+        diff > TWO_MINUTES_MS
+          ? Math.min(COARSE_TICK_MS, Math.max(FINE_TICK_MS, diff - TWO_MINUTES_MS))
+          : FINE_TICK_MS;
+      timerId = setTimeout(tick, delay);
+    };
+
+    const tick = () => {
+      if (cancelled) return;
+      const diff = deadlineMs - Date.now();
+
+      if (diff <= 0) {
+        setDeadlineRemaining(0);
+        // Auto-submit using ref so latest answers/questions/startTime are used
+        submitQuizRef.current?.();
+        return;
+      }
+
+      setDeadlineRemaining(diff);
+      scheduleNext(diff);
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled) return;
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (!document.hidden) {
+        tick();
+      }
+    };
+
+    tick();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [loading, assignment?.deadline, showResults, submitting]);
+
+  // Reading Delay Timer: reveal options after 3 seconds on unanswered, non-expired questions
+  const inReadingPhase = Boolean(
+    activeQuestionId && !isActiveQuestionAnswered && !isActiveQuestionExpired && !showOptions && !showResults
+  );
+  useEffect(() => {
+    if (!inReadingPhase) return undefined;
+
+    const delay = setTimeout(() => {
+      setShowOptions(true);
+    }, 3000); // 3 seconds reading time
+
+    return () => clearTimeout(delay);
+  }, [inReadingPhase, activeQuestionId]);
+
+  // Countdown Effect (does not tear down on every tick) + persist question expiration on 0
+  const countdownActive = showOptions && !showResults && timeLeft !== null && timeLeft > 0;
+  useEffect(() => {
+    if (!countdownActive || !activeQuestionId) return undefined;
+
+    const timer = setInterval(() => {
+      const nextVal = (timeLeftRef.current ?? 0) - 1;
+      if (nextVal <= 0) {
+        clearInterval(timer);
+        timeLeftRef.current = 0;
+        setTimeLeft(0);
+        setExpiredQuestions((prev) => {
+          if (prev[activeQuestionId]) return prev;
+          const next = { ...prev, [activeQuestionId]: true };
+          try {
+            sessionStorage.setItem(`quizapp_expired_assignment_q_${assignmentId}`, JSON.stringify(next));
+          } catch {
+            // Ignore storage error
+          }
+          return next;
+        });
+      } else {
+        timeLeftRef.current = nextVal;
+        setTimeLeft(nextVal);
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [countdownActive, activeQuestionId, assignmentId]);
 
   const handleSelectOption = async (questionId, optionIndex) => {
     if (showResults) return;
@@ -793,7 +814,7 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
           title={alertModal.title}
           message={alertModal.message}
           type={alertModal.type}
-          onClose={() => setAlertModal({ ...alertModal, isOpen: false })}
+          onClose={() => setAlertModal((prev) => ({ ...prev, isOpen: false }))}
         />
       </div>
     );
@@ -1055,14 +1076,14 @@ export default function AssignedQuizTaking({ assignmentId, appState, setView, vi
         title={alertModal.title}
         message={alertModal.message}
         type={alertModal.type}
-        onClose={() => setAlertModal({ ...alertModal, isOpen: false })}
+        onClose={() => setAlertModal((prev) => ({ ...prev, isOpen: false }))}
       />
       <ConfirmModal
         isOpen={confirmModal.isOpen}
         title={confirmModal.title}
         message={confirmModal.message}
         onConfirm={confirmModal.onConfirm}
-        onCancel={() => setConfirmModal({ ...confirmModal, isOpen: false })}
+        onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>
   );

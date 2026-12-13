@@ -80,7 +80,7 @@ describe("UI Primitives Accessibility & Behavior", () => {
     expect(results.violations).toEqual([]);
   });
 
-  it("renders Dialog cleanly and invokes onClose on Escape", async () => {
+  it("renders Dialog cleanly and invokes onClose on Escape (cancel)", async () => {
     const onClose = vi.fn();
     const { container } = render(
       <Dialog
@@ -101,6 +101,10 @@ describe("UI Primitives Accessibility & Behavior", () => {
     const results = await axe(container);
     expect(results.violations).toEqual([]);
     expect(screen.getByText("Confirm action")).toBeInTheDocument();
+
+    const dialog = screen.getByRole("dialog");
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("shows and announces toast notifications via ToastProvider", () => {

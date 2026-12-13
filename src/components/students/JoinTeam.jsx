@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { supabase } from "../../supabaseClient";
-import { ArrowLeft, Users, Check } from "lucide-react";
+import { ArrowLeft, Users } from "lucide-react";
 import { normalizeTeamCode } from "../../utils/teamCode";
 import { leaveTeamAndSession } from "../../utils/teamCleanup";
 import { saveActiveSession } from "../../utils/sessionPersistence";

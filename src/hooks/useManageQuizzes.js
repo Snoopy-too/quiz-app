@@ -40,22 +40,23 @@ export default function useManageQuizzes(appState) {
   const [highlightedQuizId, setHighlightedQuizId] = useState(null);
   const quizGridRef = useRef(null);
   const themesByIdRef = useRef({});
-  const cachedUserIdRef = useRef(appState?.currentUser?.id || null);
+  const currentUserId = appState?.currentUser?.id || null;
+  const cachedUserIdRef = useRef(currentUserId);
 
   useEffect(() => {
-    if (appState?.currentUser?.id) {
-      cachedUserIdRef.current = appState.currentUser.id;
+    if (currentUserId) {
+      cachedUserIdRef.current = currentUserId;
     }
-  }, [appState?.currentUser?.id]);
+  }, [currentUserId]);
 
   const resolveUserId = useCallback(async () => {
-    if (appState?.currentUser?.id) return appState.currentUser.id;
+    if (currentUserId) return currentUserId;
     if (cachedUserIdRef.current) return cachedUserIdRef.current;
     const { data } = await supabase.auth.getUser();
     const uid = data?.user?.id || null;
     if (uid) cachedUserIdRef.current = uid;
     return uid;
-  }, [appState?.currentUser?.id]);
+  }, [currentUserId]);
 
   // Alert/Confirm modals
   const [alertModal, setAlertModal] = useState({ isOpen: false, title: "", message: "", type: "info" });
@@ -73,6 +74,96 @@ export default function useManageQuizzes(appState) {
       console.error("[Session Persistence] Error saving activeFolder to sessionStorage:", err);
     }
   }, [activeFolder]);
+
+  const hydrateQuizzesWithThemes = useCallback((rows, themeMap = themesByIdRef.current) => {
+    return (rows || []).map((quiz) => {
+      const liveSessions = quiz.quiz_sessions || [];
+      const latestSession = liveSessions.length > 0
+        ? [...liveSessions].sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
+        : null;
+
+      return {
+        ...quiz,
+        questionCount: quiz.questions?.[0]?.count ?? (Array.isArray(quiz.questions) ? quiz.questions.length : 0),
+        assignmentCount: quiz.quiz_assignments?.[0]?.count || 0,
+        themeDetails: themeMap[quiz.theme_id] || null,
+        lastLiveDate: latestSession ? latestSession.created_at : null
+      };
+    });
+  }, []);
+
+  const fetchThemes = useCallback(async () => {
+    try {
+      const { data, error: themeError } = await supabase
+        .from("themes")
+        .select("id, name, background_image_url, primary_color, secondary_color, text_color");
+
+      if (themeError) throw themeError;
+
+      const mapped = {};
+      (data || []).forEach((theme) => {
+        mapped[theme.id] = theme;
+      });
+
+      themesByIdRef.current = mapped;
+      setThemesById(mapped);
+      return mapped;
+    } catch (err) {
+      console.error("Error fetching themes:", err.message);
+      return {};
+    }
+  }, []);
+
+  const fetchQuizzesRaw = useCallback(async (userId) => {
+    try {
+      const { data, error: fetchError } = await supabase
+        .from("quizzes")
+        .select("id, title, theme_id, background_image_url, category_id, folder_id, created_at, categories(name), questions(count), quiz_assignments(count), quiz_sessions(created_at, status)")
+        .eq("created_by", userId)
+        .order("created_at", { ascending: false });
+
+      if (fetchError) throw fetchError;
+      return data || [];
+    } catch (err) {
+      setError(err.message);
+      return null;
+    }
+  }, []);
+
+  const fetchQuizzes = useCallback(async (themeMap = themesByIdRef.current, explicitUserId = null) => {
+    try {
+      const userId = explicitUserId || (await resolveUserId());
+      if (!userId) {
+        setError(t('errors.notAuthenticated'));
+        return;
+      }
+
+      const data = await fetchQuizzesRaw(userId);
+      if (data) {
+        setQuizzes(hydrateQuizzesWithThemes(data, themeMap));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchQuizzesRaw, hydrateQuizzesWithThemes, resolveUserId, t]);
+
+  const fetchFolders = useCallback(async (explicitUserId = null) => {
+    try {
+      const userId = explicitUserId || (await resolveUserId());
+      if (!userId) return;
+
+      const { data, error: fetchError } = await supabase
+        .from("quiz_folders")
+        .select("*")
+        .eq("created_by", userId)
+        .order("order_index", { ascending: true });
+
+      if (fetchError) throw fetchError;
+      setFolders(data || []);
+    } catch (err) {
+      console.error("Error fetching folders:", err.message);
+    }
+  }, [resolveUserId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -102,97 +193,7 @@ export default function useManageQuizzes(appState) {
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  const hydrateQuizzesWithThemes = (rows, themeMap = themesByIdRef.current) => {
-    return (rows || []).map((quiz) => {
-      const liveSessions = quiz.quiz_sessions || [];
-      const latestSession = liveSessions.length > 0
-        ? [...liveSessions].sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0]
-        : null;
-
-      return {
-        ...quiz,
-        questionCount: quiz.questions?.[0]?.count ?? (Array.isArray(quiz.questions) ? quiz.questions.length : 0),
-        assignmentCount: quiz.quiz_assignments?.[0]?.count || 0,
-        themeDetails: themeMap[quiz.theme_id] || null,
-        lastLiveDate: latestSession ? latestSession.created_at : null
-      };
-    });
-  };
-
-  const fetchThemes = async () => {
-    try {
-      const { data, error: themeError } = await supabase
-        .from("themes")
-        .select("id, name, background_image_url, primary_color, secondary_color, text_color");
-
-      if (themeError) throw themeError;
-
-      const mapped = {};
-      (data || []).forEach((theme) => {
-        mapped[theme.id] = theme;
-      });
-
-      themesByIdRef.current = mapped;
-      setThemesById(mapped);
-      return mapped;
-    } catch (err) {
-      console.error("Error fetching themes:", err.message);
-      return {};
-    }
-  };
-
-  const fetchQuizzesRaw = async (userId) => {
-    try {
-      const { data, error: fetchError } = await supabase
-        .from("quizzes")
-        .select("id, title, theme_id, background_image_url, category_id, folder_id, created_at, categories(name), questions(count), quiz_assignments(count), quiz_sessions(created_at, status)")
-        .eq("created_by", userId)
-        .order("created_at", { ascending: false });
-
-      if (fetchError) throw fetchError;
-      return data || [];
-    } catch (err) {
-      setError(err.message);
-      return null;
-    }
-  };
-
-  const fetchQuizzes = async (themeMap = themesByIdRef.current, explicitUserId = null) => {
-    try {
-      const userId = explicitUserId || (await resolveUserId());
-      if (!userId) {
-        setError(t('errors.notAuthenticated'));
-        return;
-      }
-
-      const data = await fetchQuizzesRaw(userId);
-      if (data) {
-        setQuizzes(hydrateQuizzesWithThemes(data, themeMap));
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchFolders = async (explicitUserId = null) => {
-    try {
-      const userId = explicitUserId || (await resolveUserId());
-      if (!userId) return;
-
-      const { data, error: fetchError } = await supabase
-        .from("quiz_folders")
-        .select("*")
-        .eq("created_by", userId)
-        .order("order_index", { ascending: true });
-
-      if (fetchError) throw fetchError;
-      setFolders(data || []);
-    } catch (err) {
-      console.error("Error fetching folders:", err.message);
-    }
-  };
+  }, [fetchFolders, fetchQuizzesRaw, fetchThemes, hydrateQuizzesWithThemes, resolveUserId, t]);
 
   const toggleFolder = (folderId) => {
     setExpandedFolders((prev) => {

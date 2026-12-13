@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "../../supabaseClient";
 import { useTranslation } from "react-i18next";
 import {
@@ -33,7 +33,6 @@ import StudentVocabBattleHistoryPanel from "../vocabBattle/StudentVocabBattleHis
 export default function StudentReport({
   setView,
   studentId,
-  appState,
   initialAttemptId,
   initialAttemptType,
   onClearInitialAttempt
@@ -51,7 +50,18 @@ export default function StudentReport({
   const [selectedResult, setSelectedResult] = useState(null); // { quiz, details: [] }
   const [loadingDetails, setLoadingDetails] = useState(false);
 
-  const fetchStudentData = async () => {
+  const setViewRef = useRef(setView);
+  const onClearInitialAttemptRef = useRef(onClearInitialAttempt);
+
+  useEffect(() => {
+    setViewRef.current = setView;
+  }, [setView]);
+
+  useEffect(() => {
+    onClearInitialAttemptRef.current = onClearInitialAttempt;
+  }, [onClearInitialAttempt]);
+
+  const fetchStudentData = useCallback(async () => {
     try {
       const [studentRes, participationsRes, assignmentsRes] = await Promise.all([
         supabase
@@ -211,16 +221,26 @@ export default function StudentReport({
     } finally {
       setLoading(false);
     }
-  };
+  }, [studentId]);
 
   useEffect(() => {
-    if (studentId) {
-      fetchStudentData();
-    } else {
+    if (!studentId) {
       // No studentId provided (e.g., page refresh) - redirect to reports
-      setView('reports');
+      setViewRef.current('reports');
+      return undefined;
     }
-  }, [studentId]);
+
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) {
+        fetchStudentData();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [studentId, fetchStudentData]);
 
   // Delete a student's quiz result
   const handleDeleteResult = (quiz) => {
@@ -285,7 +305,7 @@ export default function StudentReport({
             }
           }
 
-          setConfirmModal({ ...confirmModal, isOpen: false });
+          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
           setAlertModal({
             isOpen: true,
             title: t('common.success'),
@@ -296,7 +316,7 @@ export default function StudentReport({
           // Refresh the data
           fetchStudentData();
         } catch (err) {
-          setConfirmModal({ ...confirmModal, isOpen: false });
+          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
           console.error('[StudentReport] Delete error:', err);
           setAlertModal({
             isOpen: true,
@@ -343,7 +363,7 @@ export default function StudentReport({
   };
 
   // Fetch detailed results for a specific quiz attempt
-  const fetchResultDetails = async (quiz) => {
+  const fetchResultDetails = useCallback(async (quiz) => {
     try {
       setLoadingDetails(true);
 
@@ -439,25 +459,34 @@ export default function StudentReport({
     } finally {
       setLoadingDetails(false);
     }
-  };
+  }, [t]);
 
-  const handleViewDetails = (quiz) => {
+  const handleViewDetails = useCallback((quiz) => {
     fetchResultDetails(quiz);
-  };
+  }, [fetchResultDetails]);
 
   useEffect(() => {
-    if (performanceData && initialAttemptId && initialAttemptType) {
-      const matchingAttempt = performanceData.quizzesTaken.find(
-        q => String(q.participantId) === String(initialAttemptId) && q.type === initialAttemptType
-      );
-      if (matchingAttempt) {
-        handleViewDetails(matchingAttempt);
-      }
-      if (onClearInitialAttempt) {
-        onClearInitialAttempt();
-      }
+    if (!performanceData || !initialAttemptId || !initialAttemptType) return undefined;
+
+    let cancelled = false;
+    const matchingAttempt = performanceData.quizzesTaken.find(
+      q => String(q.participantId) === String(initialAttemptId) && q.type === initialAttemptType
+    );
+    if (matchingAttempt) {
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          handleViewDetails(matchingAttempt);
+        }
+      });
     }
-  }, [performanceData, initialAttemptId, initialAttemptType]);
+    if (onClearInitialAttemptRef.current) {
+      onClearInitialAttemptRef.current();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [performanceData, initialAttemptId, initialAttemptType, handleViewDetails]);
 
   const closeDetails = () => {
     setSelectedResult(null);
@@ -721,7 +750,7 @@ export default function StudentReport({
         title={confirmModal.title}
         message={confirmModal.message}
         onConfirm={confirmModal.onConfirm}
-        onCancel={() => setConfirmModal({ ...confirmModal, isOpen: false })}
+        onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
         confirmStyle="danger"
       />
 
@@ -730,7 +759,7 @@ export default function StudentReport({
         title={alertModal.title}
         message={alertModal.message}
         type={alertModal.type}
-        onClose={() => setAlertModal({ ...alertModal, isOpen: false })}
+        onClose={() => setAlertModal((prev) => ({ ...prev, isOpen: false }))}
       />
 
       {/* Detailed Result Modal/Slide-over */}

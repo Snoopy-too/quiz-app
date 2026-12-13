@@ -33,68 +33,66 @@ export default function PreviewQuiz({ quizId, setView, returnView = "manage-quiz
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, title: "", message: "", onConfirm: null });
 
   useEffect(() => {
-    loadQuiz();
-  }, [quizId]);
+    let cancelled = false;
 
-  const loadQuiz = async () => {
-    try {
-      // Check if quizId is valid
+    const loadQuiz = async () => {
       if (!quizId) {
-        setError("No quiz ID provided");
-        setLoading(false);
-        return;
+        throw new Error("No quiz ID provided");
       }
 
-      // Load quiz
-      const { data: quizData, error: quizError } = await supabase
-        .from("quizzes")
-        .select("*")
-        .eq("id", quizId)
-        .single();
+      // Quiz metadata and questions are independent; fetch them in parallel.
+      const [quizRes, questionsRes] = await Promise.all([
+        supabase.from("quizzes").select("*").eq("id", quizId).single(),
+        supabase
+          .from("questions")
+          .select("*")
+          .eq("quiz_id", quizId)
+          .order("order_index", { ascending: true }),
+      ]);
 
-      if (quizError) throw quizError;
-      setQuiz(quizData);
+      if (quizRes.error) throw quizRes.error;
+      if (questionsRes.error) throw questionsRes.error;
 
-      // Load theme if quiz has a theme_id
-      if (quizData.theme_id) {
-        const { data: themeData, error: themeError } = await supabase
+      let themeData = null;
+      if (quizRes.data.theme_id) {
+        const { data, error: themeError } = await supabase
           .from("themes")
           .select("*")
-          .eq("id", quizData.theme_id)
+          .eq("id", quizRes.data.theme_id)
           .single();
+        if (!themeError && data) themeData = data;
+      }
 
-        if (!themeError && themeData) {
-          setTheme(themeData);
+      return { quizData: quizRes.data, questionsData: questionsRes.data || [], themeData };
+    };
+
+    loadQuiz()
+      .then(({ quizData, questionsData, themeData }) => {
+        if (cancelled) return;
+        setQuiz(quizData);
+        if (themeData) setTheme(themeData);
+
+        if (questionsData.length === 0) {
+          setError("This quiz has no questions yet.");
+          return;
         }
-      }
 
-      // Load questions
-      const { data: questionsData, error: questionsError } = await supabase
-        .from("questions")
-        .select("*")
-        .eq("quiz_id", quizId)
-        .order("order_index", { ascending: true });
+        setQuestions(questionsData);
+        setTimeRemaining(questionsData[0].time_limit);
+        setShowCountdown(true);
+        setCountdown(5);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
 
-      if (questionsError) throw questionsError;
-
-      if (!questionsData || questionsData.length === 0) {
-        setError("This quiz has no questions yet.");
-        setLoading(false);
-        return;
-      }
-
-      setQuestions(questionsData);
-      setTimeRemaining(questionsData[0].time_limit);
-      setLoading(false);
-
-      // Start countdown when quiz loads
-      setShowCountdown(true);
-      setCountdown(5);
-    } catch (err) {
-      setError(err.message);
-      setLoading(false);
-    }
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [quizId]);
 
   // Helper function to get background style (custom quiz background takes precedence over theme)
   const getBackgroundStyle = () => {
@@ -103,7 +101,6 @@ export default function PreviewQuiz({ quizId, setView, returnView = "manage-quiz
         backgroundImage: `url(${quiz.background_image_url})`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-        backgroundAttachment: "fixed",
       };
     }
 
@@ -112,7 +109,6 @@ export default function PreviewQuiz({ quizId, setView, returnView = "manage-quiz
         backgroundImage: `url(${theme.background_image_url})`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-        backgroundAttachment: "fixed",
       };
     }
 
@@ -127,31 +123,35 @@ export default function PreviewQuiz({ quizId, setView, returnView = "manage-quiz
 
   const backgroundStyle = getBackgroundStyle();
 
-  // Countdown timer effect
+  // Countdown timer effect: state transitions happen inside the timer callback.
   useEffect(() => {
-    if (showCountdown && countdown > 0) {
-      const timer = setTimeout(() => {
+    if (!showCountdown) return undefined;
+    const timer = setTimeout(() => {
+      if (countdown > 1) {
         setCountdown(countdown - 1);
-      }, 1000);
-      return () => clearTimeout(timer);
-    } else if (showCountdown && countdown === 0) {
+        return;
+      }
+      setCountdown(0);
       setShowCountdown(false);
       // Reset answer reveal countdown when question countdown ends
       setShowAnswers(false);
       setAnswerRevealCountdown(4);
-    }
+    }, 1000);
+    return () => clearTimeout(timer);
   }, [showCountdown, countdown]);
 
   // Answer reveal countdown effect - show answers after 4 seconds
   useEffect(() => {
-    if (!showCountdown && !showResults && !quizComplete && !showAnswers && answerRevealCountdown > 0) {
-      const timer = setTimeout(() => {
+    if (showCountdown || showResults || quizComplete || showAnswers) return undefined;
+    const timer = setTimeout(() => {
+      if (answerRevealCountdown > 1) {
         setAnswerRevealCountdown(answerRevealCountdown - 1);
-      }, 1000);
-      return () => clearTimeout(timer);
-    } else if (!showCountdown && answerRevealCountdown === 0 && !showAnswers) {
+        return;
+      }
+      setAnswerRevealCountdown(0);
       setShowAnswers(true);
-    }
+    }, 1000);
+    return () => clearTimeout(timer);
   }, [showCountdown, showResults, quizComplete, answerRevealCountdown, showAnswers]);
 
   // Timer countdown - only starts after answers are revealed
@@ -190,7 +190,7 @@ export default function PreviewQuiz({ quizId, setView, returnView = "manage-quiz
         : 0;
       const points = basePoints + timeBonus;
       setLastPointsEarned(points);
-      setScore(score + points);
+      setScore((prev) => prev + points);
     } else {
       setLastPointsEarned(0);
     }
@@ -221,7 +221,7 @@ export default function PreviewQuiz({ quizId, setView, returnView = "manage-quiz
       title: "Quit Preview",
       message: "Are you sure you want to quit the preview? Your progress will be lost.",
       onConfirm: async () => {
-        setConfirmModal({ ...confirmModal, isOpen: false });
+        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
         setView(returnView);
       }
     });
@@ -628,14 +628,14 @@ export default function PreviewQuiz({ quizId, setView, returnView = "manage-quiz
         title={alertModal.title}
         message={alertModal.message}
         type={alertModal.type}
-        onClose={() => setAlertModal({ ...alertModal, isOpen: false })}
+        onClose={() => setAlertModal((prev) => ({ ...prev, isOpen: false }))}
       />
       <ConfirmModal
         isOpen={confirmModal.isOpen}
         title={confirmModal.title}
         message={confirmModal.message}
         onConfirm={confirmModal.onConfirm}
-        onCancel={() => setConfirmModal({ ...confirmModal, isOpen: false })}
+        onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
         confirmStyle="danger"
       />
     </div>

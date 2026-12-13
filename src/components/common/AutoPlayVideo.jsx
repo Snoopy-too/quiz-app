@@ -63,7 +63,7 @@ export default function AutoPlayVideo({ src, className, controls = true, reloadK
       video.removeEventListener("canplay", handleCanPlay);
       video.pause();
     };
-  }, [src, reloadKey, muted]);
+  }, [src, reloadKey, muted, allowFallbackMute]);
 
   return (
     <video

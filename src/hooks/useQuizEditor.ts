@@ -263,7 +263,7 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
         window.clearTimeout(autosaveTimerRef.current);
       }
     };
-  }, [quizId, teacherId]);
+  }, [quizId, teacherId, setDirtySynced]);
 
   // Debounced localStorage draft save (create mode) OR Supabase autosave (edit mode)
   const schedulePersistence = useCallback(() => {
@@ -412,7 +412,7 @@ export function useQuizEditor({ quizId, teacherId, setView }: UseQuizEditorOptio
         })
         .catch(() => {});
     }
-  }, [pendingDraft]);
+  }, [pendingDraft, setDirtySynced]);
 
   const discardDraft = useCallback(() => {
     clearLocalDraft();

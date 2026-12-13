@@ -18,7 +18,6 @@ export default function ModeSelection({
   setRandomizeAnswers,
   showAssignModal,
   setShowAssignModal,
-  alertModal,
   setAlertModal,
 }) {
   const { t } = useTranslation();

@@ -428,16 +428,6 @@ export async function cancelActiveTeacherSessions(
     .in("id", targetIds);
 
   if (updateError) throw updateError;
-
-  await Promise.all(
-    targetIds.map(async (id) => {
-      try {
-        await supabase.rpc("cleanup_session_teams", { p_session_id: id });
-      } catch (cleanupError) {
-        console.warn("[Dashboard] Team cleanup skipped/failed:", cleanupError);
-      }
-    }),
-  );
 }
 
 export async function startQuizSession(quizId: string, hostId: string): Promise<string> {

@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { supabase } from "../../supabaseClient";
-import { Trophy, TrendingUp, Target, Calendar, Award, ArrowLeft, BarChart3, X, CheckCircle, XCircle, Clock, FileText, ChevronRight, ChevronDown } from "lucide-react";
+import { Trophy, TrendingUp, Target, Calendar, Award, ArrowLeft, BarChart3, X, CheckCircle, XCircle, Clock, FileText } from "lucide-react";
 import StudentVocabBattleHistoryPanel from "../vocabBattle/StudentVocabBattleHistoryPanel";
 
 export default function StudentResults({ appState, onBack }) {
@@ -32,18 +32,15 @@ export default function StudentResults({ appState, onBack }) {
   const [selectedResult, setSelectedResult] = useState(null); // { quiz, details: [] }
   const [loadingDetails, setLoadingDetails] = useState(false);
 
+  const currentUserId = appState.currentUser?.id;
+
   useEffect(() => {
-    if (appState.currentUser?.id) {
-      fetchResults();
-    } else {
-      setLoading(false);
-    }
-  }, [appState.currentUser?.id]);
+    if (!currentUserId) return undefined;
+    let cancelled = false;
 
   const fetchResults = async () => {
     try {
-      setLoading(true);
-      const userId = appState.currentUser.id;
+      const userId = currentUserId;
       const getQuestionCount = (q) =>
         Array.isArray(q) ? (typeof q[0]?.count === "number" ? q[0].count : q.length) : 0;
 
@@ -209,12 +206,18 @@ export default function StudentResults({ appState, onBack }) {
         });
       }
 
-      setLoading(false);
+      if (!cancelled) setLoading(false);
     } catch (err) {
       console.error("Error fetching results:", err);
-      setLoading(false);
+      if (!cancelled) setLoading(false);
     }
   };
+
+    fetchResults();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserId]);
 
   const formatDate = (dateString) => {
     const date = new Date(dateString);
@@ -347,7 +350,7 @@ export default function StudentResults({ appState, onBack }) {
     setSelectedResult(null);
   };
 
-  if (loading) {
+  if (loading && currentUserId) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-blue-500 to-cyan-500 flex items-center justify-center p-4">
         <div className="bg-white/95 backdrop-blur-sm rounded-2xl shadow-2xl p-12 text-center">

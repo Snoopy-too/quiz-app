@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { supabase } from "../../supabaseClient";
-import { ArrowLeft, Users, Check, Copy, Monitor, Smartphone, UserPlus, Link, AlertTriangle } from "lucide-react";
+import { ArrowLeft, Users, Check, Copy, Monitor, Smartphone, UserPlus, Link } from "lucide-react";
 import { generateTeamCode } from "../../utils/teamCode";
 import { leaveTeamAndSession } from "../../utils/teamCleanup";
 import { saveActiveSession } from "../../utils/sessionPersistence";
@@ -14,7 +14,6 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
   const [selectedStudents, setSelectedStudents] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadingClassmates, setLoadingClassmates] = useState(true);
-  const [teamCreated, setTeamCreated] = useState(false);
   const [createdTeam, setCreatedTeam] = useState(null);
 
   const [quizPin, setQuizPin] = useState("");
@@ -34,44 +33,58 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
   const [teamMembers, setTeamMembers] = useState([]);
   const [cancellingTeam, setCancellingTeam] = useState(false);
 
+  const currentUserId = appState.currentUser?.id;
+  const teacherId = appState.currentUser?.teacher_id;
+  const isLoadingClassmates = Boolean(isApproved) && loadingClassmates;
+
   // Check if returning from StudentQuiz waiting room via "Leave / Switch Team" or handed off from PIN entry
   useEffect(() => {
     const switchSessionId = sessionStorage.getItem('quizapp_switch_team_session_id');
     const directCreate = sessionStorage.getItem('quizapp_create_team_direct') === '1';
-    if (switchSessionId) {
-      sessionStorage.removeItem('quizapp_switch_team_session_id');
-      sessionStorage.removeItem('quizapp_create_team_direct');
-      loadSessionForTeamSwitch(switchSessionId, directCreate);
-    }
-  }, []);
+    if (!switchSessionId) return undefined;
 
-  const loadSessionForTeamSwitch = async (sessionId, directCreate = false) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const { data: foundSession, error: sErr } = await supabase
-        .from("quiz_sessions")
-        .select("*")
-        .eq("id", sessionId)
-        .single();
+    sessionStorage.removeItem('quizapp_switch_team_session_id');
+    sessionStorage.removeItem('quizapp_create_team_direct');
 
-      if (sErr) throw sErr;
-      if (
-        foundSession &&
-        foundSession.status !== 'completed' &&
-        foundSession.status !== 'cancelled' &&
-        foundSession.mode === 'team'
-      ) {
-        setSession(foundSession);
-        setQuizPin(foundSession.pin || "");
-        setShowTeamOptions(!directCreate);
+    let cancelled = false;
+    Promise.resolve().then(async () => {
+      if (cancelled) return;
+      setLoading(true);
+      setError(null);
+      try {
+        const { data: foundSession, error: sErr } = await supabase
+          .from("quiz_sessions")
+          .select("*")
+          .eq("id", switchSessionId)
+          .single();
+
+        if (cancelled) return;
+        if (sErr) throw sErr;
+        if (
+          foundSession &&
+          foundSession.status !== 'completed' &&
+          foundSession.status !== 'cancelled' &&
+          foundSession.mode === 'team'
+        ) {
+          setSession(foundSession);
+          setQuizPin(foundSession.pin || "");
+          setShowTeamOptions(!directCreate);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error("[CreateTeam] Error loading session for team switch:", err);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      console.error("[CreateTeam] Error loading session for team switch:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [setError]);
 
   // Poll live team members while on the team code display screen (paused when tab hidden)
   useEffect(() => {
@@ -127,7 +140,6 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
       // Reset team creation state
       setShowTeamCode(false);
       setCreatedTeam(null);
-      setTeamCreated(false);
       setGeneratedCode("");
       setTeamMembers([]);
       // Open Join Team screen immediately so they can enter partner's code
@@ -144,42 +156,47 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
 
 
   useEffect(() => {
-    if (isApproved) {
-      fetchClassmates();
-    } else {
-      setLoadingClassmates(false);
-    }
-  }, [isApproved]);
+    if (!isApproved) return undefined;
 
-  const fetchClassmates = async () => {
-    try {
-      const teacherId = appState.currentUser?.teacher_id;
+    let cancelled = false;
+    Promise.resolve().then(async () => {
+      if (cancelled) return;
+      try {
+        if (!teacherId) {
+          setError(t('errors.couldNotFindTeacher'));
+          setLoadingClassmates(false);
+          return;
+        }
 
-      if (!teacherId) {
-        setError(t('errors.couldNotFindTeacher'));
-        setLoadingClassmates(false);
-        return;
+        const { data, error: fetchError } = await supabase
+          .from("users")
+          .select("id, name, email")
+          .eq("teacher_id", teacherId)
+          .eq("role", "student")
+          .eq("approved", true)
+          .neq("id", currentUserId) // Exclude current user
+          .order("name");
+
+        if (cancelled) return;
+        if (fetchError) throw fetchError;
+
+        setClassmates(data || []);
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Error fetching classmates:", err);
+          setError(t('errors.failedToLoadClassmates') + ": " + err.message);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingClassmates(false);
+        }
       }
+    });
 
-      const { data, error: fetchError } = await supabase
-        .from("users")
-        .select("id, name, email")
-        .eq("teacher_id", teacherId)
-        .eq("role", "student")
-        .eq("approved", true)
-        .neq("id", appState.currentUser.id) // Exclude current user
-        .order("name");
-
-      if (fetchError) throw fetchError;
-
-      setClassmates(data || []);
-    } catch (err) {
-      console.error("Error fetching classmates:", err);
-      setError(t('errors.failedToLoadClassmates') + ": " + err.message);
-    } finally {
-      setLoadingClassmates(false);
-    }
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [isApproved, teacherId, currentUserId, setError, t]);
 
   const verifyPin = async () => {
     if (!quizPin || quizPin.length !== 6) {
@@ -319,7 +336,7 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
       if (membersError) throw membersError;
 
       // Join session immediately
-      const { data: participant, error: participantError } = await supabase
+      const { error: participantError } = await supabase
         .from("session_participants")
         .insert({
           session_id: session.id,
@@ -339,7 +356,6 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
       }
 
       setCreatedTeam(team);
-      setTeamCreated(true);
 
       saveActiveSession(session.id, { pin: session.pin });
 
@@ -691,7 +707,7 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
               {t('student.selectTeammates')} * ({t('student.chooseAtLeastOne')})
             </label>
 
-            {loadingClassmates ? (
+            {isLoadingClassmates ? (
               <div className="text-center py-8 text-gray-500">
                 {t('student.loadingClassmates')}
               </div>
@@ -747,7 +763,7 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
 
         <button
           onClick={createTeam}
-          disabled={loading || loadingClassmates}
+          disabled={loading || isLoadingClassmates}
           className="w-full bg-blue-600 text-white p-4 rounded-lg hover:bg-blue-700 text-xl font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {loading ? t('student.joining') : t('student.createTeamAndJoin')}

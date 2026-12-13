@@ -677,6 +677,7 @@ export type Database = {
           pin: string
           question_configurations: Json | null
           question_order: string[] | null
+          question_started_at: string | null
           quiz_id: string
           randomize_answers: boolean | null
           status: string
@@ -700,6 +701,7 @@ export type Database = {
           pin: string
           question_configurations?: Json | null
           question_order?: string[] | null
+          question_started_at?: string | null
           quiz_id: string
           randomize_answers?: boolean | null
           status?: string
@@ -722,6 +724,7 @@ export type Database = {
           pin?: string
           question_configurations?: Json | null
           question_order?: string[] | null
+          question_started_at?: string | null
           quiz_id?: string
           randomize_answers?: boolean | null
           status?: string
@@ -1699,55 +1702,17 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
-      complete_vocab_battle_match: {
-        Args: {
-          p_guest_hp: number
-          p_guest_intercepts: number
-          p_guest_shots: number
-          p_host_hp: number
-          p_host_intercepts: number
-          p_host_shots: number
-          p_match_id: string
-          p_missed_words?: Json
-          p_total_turns: number
-          p_winner_id: string
-        }
-        Returns: {
-          completed_at: string | null
-          created_at: string
-          game_mode: string
-          guest_duds: number
-          guest_hp_remaining: number | null
-          guest_id: string | null
-          guest_intercepts: number
-          guest_name: string | null
-          guest_shots_fired: number
-          host_duds: number
-          host_hp_remaining: number | null
-          host_id: string
-          host_intercepts: number
-          host_name: string
-          host_shots_fired: number
-          id: string
-          live_state: Json | null
-          pin: string
-          rematch_of_id: string | null
-          school_id: string | null
-          settings_snapshot: NonNullable<Json>
-          started_at: string | null
-          status: string
-          teacher_id: string
-          total_turns: number
-          vocab_list_id: string | null
-          vocab_list_title: string
-          winner_id: string | null
-        }
-        SetofOptions: {
-          from: "*"
-          to: "vocab_battle_matches"
-          isOneToOne: true
-          isSetofReturn: false
-        }
+      check_registration_approved: {
+        Args: { p_email: string }
+        Returns: boolean
+      }
+      check_student_id_exists: {
+        Args: { p_student_id: string; p_teacher_id: string }
+        Returns: boolean
+      }
+      complete_assignment: {
+        Args: { p_assignment_id: string; p_time_taken?: number }
+        Returns: Json
       }
       create_vocab_battle_match: {
         Args: Record<PropertyKey, never>
@@ -1831,6 +1796,10 @@ export type Database = {
         Args: { target_user_id: string }
         Returns: undefined
       }
+      delete_user_account_admin: {
+        Args: { p_target_user_id: string }
+        Returns: undefined
+      }
       finalize_vocab_battle_match: {
         Args: {
           p_guest_duds: number
@@ -1892,15 +1861,71 @@ export type Database = {
         Returns: string
       }
       get_my_role: { Args: Record<PropertyKey, never>; Returns: string }
+      get_my_school_id: { Args: Record<PropertyKey, never>; Returns: string }
+      get_my_teacher_id: { Args: Record<PropertyKey, never>; Returns: string }
       get_pending_assignment_count: {
         Args: { p_student_id: string }
         Returns: number
+      }
+      get_session_question_answer: {
+        Args: { p_question_id: string; p_session_id: string }
+        Returns: number
+      }
+      get_student_assignment_questions: {
+        Args: { p_assignment_id: string }
+        Returns: {
+          gif_url: string
+          id: string
+          image_url: string
+          options: Json
+          order_index: number
+          points: number
+          question_text: string
+          question_type: string
+          quiz_id: string
+          time_limit: number
+          video_url: string
+        }[]
+      }
+      get_student_session_questions: {
+        Args: { p_session_id: string }
+        Returns: {
+          gif_url: string
+          id: string
+          image_url: string
+          options: Json
+          order_index: number
+          points: number
+          question_text: string
+          question_type: string
+          quiz_id: string
+          time_limit: number
+          video_url: string
+        }[]
+      }
+      get_teacher_dashboard_summary: {
+        Args: { p_teacher_id: string }
+        Returns: Json
+      }
+      get_teacher_student_performance: {
+        Args: { p_teacher_id: string }
+        Returns: Json
       }
       increment_participant_score: {
         Args: { p_delta: number; p_participant_id: string }
         Returns: number
       }
+      is_approved_teacher: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
+      is_session_host: { Args: { p_session_id: string }; Returns: boolean }
+      is_session_participant: {
+        Args: { p_session_id: string }
+        Returns: boolean
+      }
       is_superadmin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      is_teacher_code_available: { Args: { p_code: string }; Returns: boolean }
       join_vocab_battle_match: {
         Args: { p_pin: string }
         Returns: {
@@ -1940,6 +1965,61 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      lookup_session_by_pin: {
+        Args: { p_pin: string }
+        Returns: {
+          allow_shared_device: boolean | null
+          bomb_exploded: boolean | null
+          bomb_penalty_info: Json | null
+          bomb_time_remaining: number | null
+          bomb_total_time: number | null
+          created_at: string | null
+          current_question_index: number | null
+          game_mode: string | null
+          host_id: string
+          id: string
+          mode: string | null
+          pin: string
+          question_configurations: Json | null
+          question_order: string[] | null
+          question_started_at: string | null
+          quiz_id: string
+          randomize_answers: boolean | null
+          status: string
+          team_scoring_mode: string | null
+          team_size: number | null
+          updated_at: string | null
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "quiz_sessions"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      reorder_quiz_questions: {
+        Args: { p_question_ids: string[]; p_quiz_id: string }
+        Returns: undefined
+      }
+      submit_assignment_answer: {
+        Args: {
+          p_assignment_id: string
+          p_question_id: string
+          p_selected_option_index: number
+          p_time_taken?: number
+        }
+        Returns: Json
+      }
+      submit_live_answer: {
+        Args: {
+          p_participant_id: string
+          p_question_id: string
+          p_selected_option_index: number
+          p_session_id: string
+          p_time_taken?: number
+        }
+        Returns: Json
+      }
       update_student_account: {
         Args: {
           new_name: string
@@ -1948,6 +2028,14 @@ export type Database = {
           target_user_id: string
         }
         Returns: undefined
+      }
+      validate_teacher_invite_code: {
+        Args: { p_code: string }
+        Returns: {
+          school_id: string
+          teacher_id: string
+          teacher_name: string
+        }[]
       }
     }
     Enums: {
