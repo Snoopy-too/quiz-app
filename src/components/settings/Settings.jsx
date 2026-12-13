@@ -258,7 +258,7 @@ export default function Settings({ appState, setAppState }) {
 
     try {
       if (!appState.currentUser?.email) {
-        throw new Error("Unable to verify account email.");
+        throw new Error(t("settings.unableToVerifyEmail", "Unable to verify account email."));
       }
 
       const { error: verifyError } = await supabase.auth.signInWithPassword({
@@ -306,8 +306,7 @@ export default function Settings({ appState, setAppState }) {
                 }`}
               >
                 <User className="inline-block mr-1 md:mr-2" size={18} />
-                <span className="hidden sm:inline">{t("settings.profile")}</span>
-                <span className="sm:hidden">Profile</span>
+                <span>{t("settings.profile")}</span>
               </button>
               {!isGoogleUser && (
                 <button
@@ -319,8 +318,7 @@ export default function Settings({ appState, setAppState }) {
                   }`}
                 >
                   <Lock className="inline-block mr-1 md:mr-2" size={18} />
-                  <span className="hidden sm:inline">{t("settings.password")}</span>
-                  <span className="sm:hidden">Password</span>
+                  <span>{t("settings.password")}</span>
                 </button>
               )}
             </div>
@@ -340,7 +338,8 @@ export default function Settings({ appState, setAppState }) {
                 {isGoogleUser && (
                   <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
                     <p className="text-sm text-blue-800">
-                      <strong>{t("common.note")}:</strong> You are signed in with Google. Your password is managed by Google and cannot be changed here.
+                      <strong>{t("common.note")}:</strong>{" "}
+                      {t("settings.googleAuthNote")}
                     </p>
                   </div>
                 )}
@@ -352,8 +351,8 @@ export default function Settings({ appState, setAppState }) {
                   <input
                     type="text"
                     required
-                    placeholder="Enter your full name"
-                    title="Full Name"
+                    placeholder={t("settings.namePlaceholder")}
+                    title={t("settings.name")}
                     value={profileForm.name}
                     onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })}
                     className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent"
@@ -369,7 +368,7 @@ export default function Settings({ appState, setAppState }) {
                     readOnly
                     disabled
                     placeholder="your.email@example.com"
-                    title="Email Address"
+                    title={t("settings.email")}
                     value={profileForm.email}
                     className="w-full px-4 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-600 cursor-not-allowed"
                   />
@@ -379,12 +378,15 @@ export default function Settings({ appState, setAppState }) {
                   <div className="flex items-center justify-between mb-2">
                     <p className="block text-sm font-medium text-gray-700">
                       <Camera className="inline-block mr-2" size={18} />
-                      Select Avatar
+                      {t("settings.selectAvatar")}
                     </p>
                     <span className="text-xs text-gray-500">
-                      {selectedCategory === "all"
-                        ? `${DEFAULT_AVATARS.length} available`
-                        : `${DEFAULT_AVATARS.filter((a) => a.includes(`/${selectedCategory}/`)).length} available`}
+                      {t("settings.avatarsAvailable", {
+                        count:
+                          selectedCategory === "all"
+                            ? DEFAULT_AVATARS.length
+                            : DEFAULT_AVATARS.filter((a) => a.includes(`/${selectedCategory}/`)).length,
+                      })}
                     </span>
                   </div>
 
@@ -403,7 +405,7 @@ export default function Settings({ appState, setAppState }) {
                               : "bg-gray-100 text-gray-600 hover:bg-gray-200"
                           }`}
                         >
-                          {cat.label}
+                          {t(`settings.avatarCategories.${cat.id}`, cat.label)}
                         </button>
                       );
                     })}
@@ -418,7 +420,8 @@ export default function Settings({ appState, setAppState }) {
                       <AvatarThumbnail
                         key={avatar}
                         src={avatar}
-                        alt={`Avatar option ${index + 1}`}
+                        alt={t("settings.avatarOptionAlt", { number: index + 1 })}
+                        retryLabel={t("settings.avatarRetry")}
                         isSelected={profileForm.avatar_url === avatar}
                         onClick={() => setProfileForm({ ...profileForm, avatar_url: avatar })}
                       />
@@ -428,7 +431,7 @@ export default function Settings({ appState, setAppState }) {
                   {/* Custom URL Option */}
                   <div className="border-t pt-4">
                     <label htmlFor="custom-avatar-url" className="block text-sm font-medium text-gray-700 mb-2">
-                      Or enter custom avatar URL
+                      {t("settings.customAvatarUrlLabel")}
                     </label>
                     <div className="flex gap-3">
                       <input
@@ -443,7 +446,7 @@ export default function Settings({ appState, setAppState }) {
                         <div className="w-10 h-10 rounded-full overflow-hidden border border-gray-300 shrink-0 bg-gray-100 flex items-center justify-center">
                           <img
                             src={sanitizeHttpsUrl(profileForm.avatar_url)}
-                            alt="Avatar preview"
+                            alt={t("settings.avatarPreviewAlt")}
                             className="w-full h-full object-cover"
                             onError={(e) => {
                               e.target.style.display = "none";
@@ -550,7 +553,11 @@ export default function Settings({ appState, setAppState }) {
             <div className="space-y-3 text-sm">
               <div className="flex justify-between items-center py-2 border-b border-gray-100">
                 <span className="text-gray-600">{t("settings.role")}</span>
-                <span className="font-medium capitalize text-blue-700">{appState.currentUser?.role}</span>
+                <span className="font-medium capitalize text-blue-700">
+                  {appState.currentUser?.role
+                    ? t(`settings.roles.${appState.currentUser.role}`, appState.currentUser.role)
+                    : ""}
+                </span>
               </div>
               <div className="flex justify-between items-center py-2 border-b border-gray-100">
                 <span className="text-gray-600">{t("settings.accountStatus")}</span>

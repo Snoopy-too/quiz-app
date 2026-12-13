@@ -19,6 +19,7 @@ function AvatarThumbnailInner({
   isSelected,
   onClick,
   maxRetries = 4,
+  retryLabel = "Retry",
 }) {
   const [loadState, setLoadState] = useState("loading"); // 'loading' | 'loaded' | 'error'
   const [retryCount, setRetryCount] = useState(0);
@@ -99,7 +100,7 @@ function AvatarThumbnailInner({
           <User className="w-5 h-5 text-gray-400 mb-0.5" />
           <span className="text-[10px] text-blue-600 font-medium flex items-center gap-0.5">
             <RefreshCw size={10} />
-            <span>Retry</span>
+            <span>{retryLabel}</span>
           </span>
         </div>
       ) : (
