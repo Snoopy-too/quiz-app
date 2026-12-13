@@ -1,6 +1,8 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
+import { queryKeys } from "../../infrastructure/queryClient";
 import { supabase } from "../../supabaseClient";
 import {
   Copy,
@@ -39,16 +41,15 @@ import {
   DEFAULT_THEME_TEXT_COLOR,
 } from "../../theme/themeDefaults";
 
+const EMPTY_QUIZZES = [];
+const EMPTY_RECORD = {};
+
 export default function PublicQuizzes({ appState, viewType = "public" }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [publicQuizzes, setPublicQuizzes] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState("created_at");
-  const [themesById, setThemesById] = useState({});
-  const [importedQuizzes, setImportedQuizzes] = useState({}); // Map of source_quiz_id -> imported quiz info
 
   // Alert/Confirm modals
   const [alertModal, setAlertModal] = useState({ isOpen: false, title: "", message: "", type: "info" });
@@ -62,6 +63,10 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
 
   const currentUserId = appState.currentUser?.id || null;
   const currentSchoolId = appState.currentUser?.school_id || null;
+  const libraryQueryKey = useMemo(
+    () => queryKeys.publicQuizzes(viewType, currentUserId, currentSchoolId),
+    [viewType, currentUserId, currentSchoolId],
+  );
 
   // Fetch quizzes that the current user has imported (have source_quiz_id)
   const fetchImportedQuizzes = useCallback(async (userId) => {
@@ -162,25 +167,18 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
     }
   }, [viewType, currentSchoolId]);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const init = async () => {
-      if (cancelled) return;
-      setLoading(true);
-      setError(null);
-
+  const libraryQuery = useQuery({
+    queryKey: libraryQueryKey,
+    staleTime: 60_000,
+    queryFn: async () => {
       let userId = currentUserId;
       if (!userId) {
         const { data: user } = await supabase.auth.getUser();
         userId = user?.user?.id || null;
       }
 
-      if (cancelled) return;
       if (!userId) {
-        setError(t("errors.notAuthenticated"));
-        setLoading(false);
-        return;
+        throw new Error(t("errors.notAuthenticated"));
       }
 
       const [themesMap, importedMap, quizzesResult] = await Promise.all([
@@ -189,27 +187,32 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
         fetchPublicQuizzesRaw(userId),
       ]);
 
-      if (cancelled) return;
-      setThemesById(themesMap);
-      setImportedQuizzes(importedMap);
-
       if (quizzesResult.error) {
-        setError(quizzesResult.error.message);
-      } else {
-        const hydrated = quizzesResult.quizzes.map((quiz) => ({
-          ...quiz,
-          themeDetails: themesMap[quiz.theme_id] || null,
-        }));
-        setPublicQuizzes(hydrated);
+        throw quizzesResult.error;
       }
-      setLoading(false);
-    };
 
-    Promise.resolve().then(init);
-    return () => {
-      cancelled = true;
-    };
-  }, [currentUserId, fetchThemes, fetchImportedQuizzes, fetchPublicQuizzesRaw, t]);
+      const hydrated = quizzesResult.quizzes.map((quiz) => ({
+        ...quiz,
+        themeDetails: themesMap[quiz.theme_id] || null,
+      }));
+
+      return {
+        themesById: themesMap,
+        importedQuizzes: importedMap,
+        publicQuizzes: hydrated,
+      };
+    },
+  });
+
+  const publicQuizzes = libraryQuery.data?.publicQuizzes ?? EMPTY_QUIZZES;
+  const themesById = libraryQuery.data?.themesById ?? EMPTY_RECORD;
+  const importedQuizzes = libraryQuery.data?.importedQuizzes ?? EMPTY_RECORD;
+  const loading = libraryQuery.isPending;
+  const error = libraryQuery.error
+    ? libraryQuery.error instanceof Error
+      ? libraryQuery.error.message
+      : String(libraryQuery.error)
+    : null;
 
   const handleImportQuiz = (quizId) => {
     setConfirmModal({
@@ -327,14 +330,21 @@ export default function PublicQuizzes({ appState, viewType = "public" }) {
         if (questionsInsertError) throw questionsInsertError;
       }
 
-      // Update the imported quizzes map
-      setImportedQuizzes(prev => ({
-        ...prev,
-        [quizId]: {
-          importedQuizId: savedQuiz.id,
-          importedAt: savedQuiz.imported_at
-        }
-      }));
+      // Update the cached imported quizzes map
+      queryClient.setQueryData(libraryQueryKey, (prev) =>
+        prev
+          ? {
+              ...prev,
+              importedQuizzes: {
+                ...prev.importedQuizzes,
+                [quizId]: {
+                  importedQuizId: savedQuiz.id,
+                  importedAt: savedQuiz.imported_at,
+                },
+              },
+            }
+          : prev,
+      );
 
       setAlertModal({
         isOpen: true,

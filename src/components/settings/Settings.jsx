@@ -440,7 +440,7 @@ export default function Settings({ appState, setAppState }) {
                         className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent"
                       />
                       {sanitizeHttpsUrl(profileForm.avatar_url) && (
-                        <div className="w-10 h-10 rounded-full overflow-hidden border border-gray-300 flex-shrink-0 bg-gray-100 flex items-center justify-center">
+                        <div className="w-10 h-10 rounded-full overflow-hidden border border-gray-300 shrink-0 bg-gray-100 flex items-center justify-center">
                           <img
                             src={sanitizeHttpsUrl(profileForm.avatar_url)}
                             alt="Avatar preview"

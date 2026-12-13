@@ -1,8 +1,58 @@
+@import "tailwindcss";
 @import "./theme/tokens.css";
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+@theme inline {
+  /* Brand (teal) */
+  --color-brand-50: rgb(var(--brand-50));
+  --color-brand-100: rgb(var(--brand-100));
+  --color-brand-200: rgb(var(--brand-200));
+  --color-brand-300: rgb(var(--brand-300));
+  --color-brand-400: rgb(var(--brand-400));
+  --color-brand-500: rgb(var(--brand-500));
+  --color-brand-600: rgb(var(--brand-600));
+  --color-brand-700: rgb(var(--brand-700));
+  --color-brand-800: rgb(var(--brand-800));
+  --color-brand-900: rgb(var(--brand-900));
+
+  /* Accent */
+  --color-accent-500: rgb(var(--accent-500));
+
+  /* Surfaces & text */
+  --color-surface: rgb(var(--surface));
+  --color-surface-muted: rgb(var(--surface-muted));
+  --color-canvas: rgb(var(--canvas));
+  --color-line: rgb(var(--line));
+  --color-ink: rgb(var(--ink));
+  --color-ink-muted: rgb(var(--ink-muted));
+
+  /* Feedback */
+  --color-success-600: rgb(var(--success-600));
+  --color-warning-500: rgb(var(--warning-500));
+  --color-danger-600: rgb(var(--danger-600));
+
+  /* Live-quiz answer colors (kept vibrant) */
+  --color-answer-1: rgb(var(--answer-1));
+  --color-answer-2: rgb(var(--answer-2));
+  --color-answer-3: rgb(var(--answer-3));
+  --color-answer-4: rgb(var(--answer-4));
+}
+
+@theme {
+  --font-sans: "Inter Variable", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1.25rem;
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.06), 0 1px 3px rgb(16 24 40 / 0.08);
+  --shadow-pop: 0 12px 32px -8px rgb(16 24 40 / 0.18);
+  --default-ring-width: 3px;
+  --default-ring-color: var(--color-blue-500);
+
+  --animate-bounce-in: bounce-in 0.6s ease-out forwards;
+  --animate-confetti: confetti 3s linear forwards;
+  --animate-fadeIn: fadeIn 0.2s ease-out;
+  --animate-scaleIn: scaleIn 0.2s ease-out;
+}
 
 /* Webkit Compatibility */
 html {
@@ -11,6 +61,24 @@ html {
 }
 
 @layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+
   body {
     @apply bg-canvas font-sans text-[15px] leading-relaxed text-ink antialiased;
   }
@@ -56,11 +124,6 @@ html {
   }
 }
 
-.animate-bounce-in {
-  animation: bounce-in 0.6s ease-out forwards;
-  opacity: 0;
-}
-
 /* Streak Animation */
 @keyframes streak-pulse {
   0%,
@@ -71,10 +134,6 @@ html {
   50% {
     transform: scale(1.2);
   }
-}
-
-.streak-animation {
-  animation: streak-pulse 0.5s ease-in-out;
 }
 
 /* Confetti Animation */
@@ -88,10 +147,6 @@ html {
     transform: translateY(100vh) rotate(720deg);
     opacity: 0;
   }
-}
-
-.animate-confetti {
-  animation: confetti 3s linear forwards;
 }
 
 /* Modal Animations */
@@ -115,20 +170,6 @@ html {
     opacity: 1;
     transform: scale(1);
   }
-}
-
-.animate-fadeIn {
-  animation: fadeIn 0.2s ease-out;
-}
-
-.animate-scaleIn {
-  animation: scaleIn 0.2s ease-out;
-}
-
-/* Backdrop Filter Webkit Compatibility */
-.backdrop-blur {
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
 }
 
 /* Mobile Menu Slide In Animation */
@@ -167,21 +208,6 @@ html {
   }
 }
 
-.student-glow {
-  animation: studentGlow 3s ease-out forwards;
-  position: relative;
-  z-index: 1;
-}
-
-/* Vocab Battle Naval Command Deck */
-.battle-deck-grid {
-  background-color: rgb(var(--canvas));
-  background-image:
-    radial-gradient(rgb(var(--brand-500) / 0.14) 1px, transparent 1px),
-    linear-gradient(to bottom, rgb(var(--brand-50) / 0.55), rgb(var(--canvas) / 0.9));
-  background-size: 20px 20px, 100% 100%;
-}
-
 @keyframes battleRadarSpin {
   from {
     transform: rotate(0deg);
@@ -191,24 +217,49 @@ html {
   }
 }
 
-.battle-radar-sweep {
-  background: conic-gradient(
-    from 0deg,
-    rgb(var(--brand-500) / 0.36) 0deg,
-    rgb(var(--brand-400) / 0.12) 48deg,
-    transparent 95deg,
-    transparent 360deg
-  );
-  animation: battleRadarSpin 3.2s linear infinite;
-}
+@layer utilities {
+  .animate-bounce-in {
+    opacity: 0;
+  }
 
-.battle-radar-sweep-danger {
-  background: conic-gradient(
-    from 0deg,
-    rgb(var(--danger-600) / 0.38) 0deg,
-    rgb(var(--danger-600) / 0.12) 48deg,
-    transparent 95deg,
-    transparent 360deg
-  );
-  animation: battleRadarSpin 1.8s linear infinite;
+  .streak-animation {
+    animation: streak-pulse 0.5s ease-in-out;
+  }
+
+  .student-glow {
+    animation: studentGlow 3s ease-out forwards;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Vocab Battle Naval Command Deck */
+  .battle-deck-grid {
+    background-color: rgb(var(--canvas));
+    background-image:
+      radial-gradient(rgb(var(--brand-500) / 0.14) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(var(--brand-50) / 0.55), rgb(var(--canvas) / 0.9));
+    background-size: 20px 20px, 100% 100%;
+  }
+
+  .battle-radar-sweep {
+    background: conic-gradient(
+      from 0deg,
+      rgb(var(--brand-500) / 0.36) 0deg,
+      rgb(var(--brand-400) / 0.12) 48deg,
+      transparent 95deg,
+      transparent 360deg
+    );
+    animation: battleRadarSpin 3.2s linear infinite;
+  }
+
+  .battle-radar-sweep-danger {
+    background: conic-gradient(
+      from 0deg,
+      rgb(var(--danger-600) / 0.38) 0deg,
+      rgb(var(--danger-600) / 0.12) 48deg,
+      transparent 95deg,
+      transparent 360deg
+    );
+    animation: battleRadarSpin 1.8s linear infinite;
+  }
 }

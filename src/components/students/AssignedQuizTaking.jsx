@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { supabase } from "../../supabaseClient";
 import { ChevronLeft, ChevronRight, Clock, AlertTriangle, CheckCircle, XCircle, Send, Loader2, Heart, Spade, Diamond, Club, Calendar } from "lucide-react";
@@ -25,6 +26,7 @@ function readSavedExpiredQuestions(assignmentId) {
 }
 
 export default function AssignedQuizTaking({ assignmentId, setView, viewResults = false }) {
+  const queryClient = useQueryClient();
   const { t } = useTranslation();
   const [assignment, setAssignment] = useState(null);
   const [quiz, setQuiz] = useState(null);
@@ -623,6 +625,8 @@ export default function AssignedQuizTaking({ assignmentId, setView, viewResults 
       }));
 
       setShowResults(true);
+      void queryClient.invalidateQueries({ queryKey: ["pendingAssignments"] });
+      void queryClient.invalidateQueries({ queryKey: ["studentDashboard"] });
       setAlertModal({
         isOpen: true,
         title: isSurvey

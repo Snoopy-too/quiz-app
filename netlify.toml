@@ -2,6 +2,9 @@
   command = "npm run build"
   publish = "dist"
 
+[build.environment]
+  NODE_VERSION = "22"
+
 # Return 404 for missing hashed assets instead of rewriting them to index.html (prevents stale-deploy MIME/module errors)
 [[redirects]]
   from = "/assets/*"

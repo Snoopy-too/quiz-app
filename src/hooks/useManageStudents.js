@@ -610,13 +610,14 @@ export default function useManageStudents(appState) {
   const selectionState = getSelectionState(effectiveSelectedStudentIds, visibleSelectableIds);
 
   const toggleSelectStudent = (studentId, options = {}) => {
+    const anchorId = lastSelectedIdRef.current;
+    lastSelectedIdRef.current = studentId;
     setSelectedStudentIds((prev) => {
       const pruned = pruneSelectedIds(prev, validSelectableIds);
       return options.shiftKey
-        ? toggleStudentRangeSelection(pruned, visibleSelectableIds, lastSelectedIdRef.current, studentId)
+        ? toggleStudentRangeSelection(pruned, visibleSelectableIds, anchorId, studentId)
         : toggleStudentSelection(pruned, studentId);
     });
-    lastSelectedIdRef.current = studentId;
   };
 
   const toggleSelectAllVisible = () => {

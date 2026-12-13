@@ -1,4 +1,5 @@
-import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   createBrowserRouter,
   Navigate,
@@ -12,6 +13,7 @@ import {
 import ErrorBoundary from "../components/common/ErrorBoundary.jsx";
 import { Spinner } from "../components/ui";
 import { resolveLandingPath } from "../domain/auth";
+import { queryKeys } from "../infrastructure/queryClient";
 import { supabase } from "../supabaseClient";
 import { lazyWithRetry } from "../utils/lazyWithRetry";
 import { useAppAuth } from "./authContext";
@@ -83,44 +85,23 @@ function ShellFrame() {
   const setView = useLegacySetView();
   const location = useLocation();
   const currentView = pathToView(location.pathname);
-  const [pendingAssignmentCount, setPendingAssignmentCount] = useState(0);
-  const lastFetchedStudentRef = useRef<string | null>(null);
-  const prevPathnameRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    const studentId = appState.currentUser?.id;
-    const role = appState.currentUser?.role;
-    const approved = appState.currentUser?.approved;
+  const studentId = appState.currentUser?.id;
+  const role = appState.currentUser?.role;
+  const approved = Boolean(appState.currentUser?.approved);
+  const isApprovedStudent = role === "student" && Boolean(studentId) && approved;
 
-    if (role !== "student" || !studentId || !approved) {
-      lastFetchedStudentRef.current = null;
-      prevPathnameRef.current = null;
-      return;
-    }
+  const pendingCountQuery = useQuery<number>({
+    queryKey: queryKeys.pendingAssignments(studentId),
+    queryFn: async () => {
+      if (!studentId) return 0;
 
-    const studentKey = `${studentId}:${role}:${approved}`;
-    const isStudentDashboardOrAssignments =
-      location.pathname === "/student" || location.pathname === "/student/assignments";
-    const isInitialLoginFetch = lastFetchedStudentRef.current !== studentKey;
-    const isReturningToAssignmentsView =
-      isStudentDashboardOrAssignments && prevPathnameRef.current !== location.pathname;
-
-    if (!isInitialLoginFetch && !isReturningToAssignmentsView) {
-      prevPathnameRef.current = location.pathname;
-      return;
-    }
-
-    const fetchCount = async () => {
       try {
         const { data, error } = await supabase.rpc("get_pending_assignment_count", {
           p_student_id: studentId,
         });
-        if (!cancelled && !error && typeof data === "number") {
-          lastFetchedStudentRef.current = studentKey;
-          prevPathnameRef.current = location.pathname;
-          setPendingAssignmentCount(data);
-          return;
+        if (!error && typeof data === "number") {
+          return data;
         }
       } catch {
         // Fallback query below
@@ -133,26 +114,20 @@ function ShellFrame() {
           .eq("student_id", studentId)
           .in("status", ["pending", "in_progress"])
           .gt("deadline", new Date().toISOString());
-        if (!cancelled && !error && typeof count === "number") {
-          lastFetchedStudentRef.current = studentKey;
-          prevPathnameRef.current = location.pathname;
-          setPendingAssignmentCount(count);
+        if (!error && typeof count === "number") {
+          return count;
         }
       } catch {
         // Non-critical badge fetch
       }
-    };
 
-    fetchCount();
-    return () => {
-      cancelled = true;
-    };
-  }, [appState.currentUser?.id, appState.currentUser?.role, appState.currentUser?.approved, location.pathname]);
+      return 0;
+    },
+    enabled: isApprovedStudent,
+    staleTime: 60_000,
+  });
 
-  const displayedPendingCount =
-    appState.currentUser?.role === "student" && appState.currentUser?.approved
-      ? pendingAssignmentCount
-      : 0;
+  const displayedPendingCount = isApprovedStudent ? (pendingCountQuery.data ?? 0) : 0;
 
   return (
     <LazyWrap>

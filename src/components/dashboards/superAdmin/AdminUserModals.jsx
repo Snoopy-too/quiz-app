@@ -23,7 +23,7 @@ function CreateSchoolFormModal({ onClose, onSubmit }) {
   };
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
       <div className="bg-white rounded-lg p-8 max-w-md w-full">
         <h2 className="text-2xl font-bold mb-6">Create New School</h2>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -71,7 +71,7 @@ function EditSchoolFormModal({ school, onClose, onSubmit }) {
   };
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
       <div className="bg-white rounded-lg p-8 max-w-md w-full">
         <h2 className="text-2xl font-bold mb-6">Edit School</h2>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -118,7 +118,7 @@ function CreateUserFormModal({ schools, onClose, onSubmit }) {
   };
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
       <div className="bg-white rounded-lg p-8 max-w-md w-full">
         <h2 className="text-2xl font-bold mb-6">Create New User</h2>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -275,7 +275,7 @@ function EditUserFormModal({ user, schools, teachers, schoolNameById, onClose, o
   };
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
       <div className="bg-white rounded-lg p-8 max-w-md w-full">
         <h2 className="text-2xl font-bold mb-6">Edit User: {user.email}</h2>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -449,7 +449,7 @@ function PasswordResetFormModal({ user, onClose, onSubmit }) {
   };
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
       <div className="bg-white rounded-lg p-8 max-w-md w-full">
         <h2 className="text-2xl font-bold mb-4">Reset Password</h2>
         <p className="text-gray-600 mb-6">

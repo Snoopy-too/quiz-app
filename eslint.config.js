@@ -52,17 +52,6 @@ export default [
     },
   },
   {
-    files: ["src/**/*.{js,jsx}"],
-    rules: {
-      "react-hooks/immutability": "warn",
-      "react-hooks/set-state-in-effect": "warn",
-      "react-hooks/purity": "warn",
-      "react-hooks/refs": "warn",
-      "react-hooks/use-memo": "warn",
-      "react-hooks/preserve-manual-memoization": "warn",
-    },
-  },
-  {
     files: ["src/test/**/*.{js,jsx,ts,tsx}"],
     languageOptions: {
       globals: {

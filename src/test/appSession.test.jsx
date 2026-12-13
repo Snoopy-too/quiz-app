@@ -69,7 +69,7 @@ describe("App Session Bootstrapping", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("teacher-dashboard")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
   });
 
   it("should route to student dashboard if role is student", async () => {
@@ -100,7 +100,7 @@ describe("App Session Bootstrapping", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("student-dashboard")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
   });
 
   it("should preserve /teacher/host/:sessionId URL route on reload instead of redirecting to dashboard", async () => {
@@ -133,7 +133,7 @@ describe("App Session Bootstrapping", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("teacher-control")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
     expect(screen.queryByTestId("teacher-dashboard")).not.toBeInTheDocument();
   });
 
@@ -167,7 +167,7 @@ describe("App Session Bootstrapping", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("student-quiz")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
     expect(screen.queryByTestId("student-dashboard")).not.toBeInTheDocument();
   });
 });

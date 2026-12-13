@@ -120,7 +120,7 @@ function AvatarThumbnailInner({
       {isSelected && (
         <div
           data-testid="avatar-selected"
-          className="absolute inset-0 bg-blue-700 bg-opacity-20 flex items-center justify-center"
+          className="absolute inset-0 bg-blue-700/20 flex items-center justify-center"
         >
           <Check className="text-blue-700 bg-white rounded-full p-1 shadow-sm" size={20} />
         </div>

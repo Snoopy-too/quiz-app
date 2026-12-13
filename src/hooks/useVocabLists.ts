@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createVocabList,
   deleteVocabList,
@@ -9,6 +10,7 @@ import {
   updateVocabList,
   upsertTeacherBattleSettings,
 } from "../infrastructure/vocabBattleRepository";
+import { queryKeys } from "../infrastructure/queryClient";
 import { broadcastTeacherBattleSettingsChanged } from "../infrastructure/vocabBattleRealtime";
 import type {
   StudyModeId,
@@ -25,6 +27,12 @@ export interface TeacherBattleSettingsFormState {
   defense_option_count: number;
 }
 
+interface VocabListsQueryData {
+  own: VocabListRecord[];
+  shared: VocabListRecord[];
+  settings: TeacherBattleSettingsFormState;
+}
+
 const DEFAULT_SETTINGS: TeacherBattleSettingsFormState = {
   active_vocab_list_id: null,
   game_mode: "battleship",
@@ -33,91 +41,70 @@ const DEFAULT_SETTINGS: TeacherBattleSettingsFormState = {
   defense_option_count: 12,
 };
 
+const EMPTY_VOCAB_LISTS: VocabListRecord[] = [];
+
+function normalizeSettingsRecord(
+  record: TeacherBattleSettingsRecord | null,
+): TeacherBattleSettingsFormState {
+  if (!record) return DEFAULT_SETTINGS;
+  return {
+    active_vocab_list_id: record.active_vocab_list_id,
+    game_mode: record.game_mode,
+    torpedo_travel_seconds: record.torpedo_travel_seconds,
+    ship_health: record.ship_health,
+    defense_option_count: record.defense_option_count,
+  };
+}
+
+/** Loads and mutates teacher vocab lists and Vocab Battle settings via TanStack Query. */
 export function useVocabLists(teacherId: string | undefined, schoolId: string | null | undefined) {
-  const [myLists, setMyLists] = useState<VocabListRecord[]>([]);
-  const [schoolLists, setSchoolLists] = useState<VocabListRecord[]>([]);
+  const queryClient = useQueryClient();
+  const queryKey = useMemo(
+    () => queryKeys.vocabLists(teacherId, schoolId),
+    [teacherId, schoolId],
+  );
+
   const [settings, setSettings] = useState<TeacherBattleSettingsFormState>(DEFAULT_SETTINGS);
-  const [savedSettings, setSavedSettings] =
-    useState<TeacherBattleSettingsFormState>(DEFAULT_SETTINGS);
-  const [loading, setLoading] = useState(true);
+  const [syncedServerSettings, setSyncedServerSettings] =
+    useState<TeacherBattleSettingsFormState | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [mutatingList, setMutatingList] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  const loadAll = useCallback(async () => {
-    if (!teacherId) return;
-    setLoading(true);
-    setError(null);
-    try {
+  const query = useQuery<VocabListsQueryData>({
+    queryKey,
+    enabled: Boolean(teacherId),
+    staleTime: 60_000,
+    queryFn: async () => {
       const [own, shared, currentSettings] = await Promise.all([
-        fetchTeacherVocabLists(teacherId),
-        fetchSchoolSharedVocabLists(schoolId, teacherId),
-        fetchTeacherBattleSettings(teacherId),
+        fetchTeacherVocabLists(teacherId!),
+        fetchSchoolSharedVocabLists(schoolId, teacherId!),
+        fetchTeacherBattleSettings(teacherId!),
       ]);
-      setMyLists(own);
-      setSchoolLists(shared);
+      return {
+        own,
+        shared,
+        settings: normalizeSettingsRecord(currentSettings),
+      };
+    },
+  });
 
-      const resolved: TeacherBattleSettingsFormState = currentSettings
-        ? {
-            active_vocab_list_id: currentSettings.active_vocab_list_id,
-            game_mode: currentSettings.game_mode,
-            torpedo_travel_seconds: currentSettings.torpedo_travel_seconds,
-            ship_health: currentSettings.ship_health,
-            defense_option_count: currentSettings.defense_option_count,
-          }
-        : DEFAULT_SETTINGS;
-      setSettings(resolved);
-      setSavedSettings(resolved);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load Vocab Battle data.");
-    } finally {
-      setLoading(false);
-    }
-  }, [teacherId, schoolId]);
+  if (query.data && query.data.settings !== syncedServerSettings) {
+    setSyncedServerSettings(query.data.settings);
+    setSettings(query.data.settings);
+  }
 
-  useEffect(() => {
-    if (!teacherId) return;
-    let cancelled = false;
+  const myLists = query.data?.own ?? EMPTY_VOCAB_LISTS;
+  const schoolLists = query.data?.shared ?? EMPTY_VOCAB_LISTS;
+  const savedSettings = query.data?.settings ?? DEFAULT_SETTINGS;
 
-    const run = async () => {
-      try {
-        const [own, shared, currentSettings] = await Promise.all([
-          fetchTeacherVocabLists(teacherId),
-          fetchSchoolSharedVocabLists(schoolId, teacherId),
-          fetchTeacherBattleSettings(teacherId),
-        ]);
-        if (cancelled) return;
-        setMyLists(own);
-        setSchoolLists(shared);
-
-        const resolved: TeacherBattleSettingsFormState = currentSettings
-          ? {
-              active_vocab_list_id: currentSettings.active_vocab_list_id,
-              game_mode: currentSettings.game_mode,
-              torpedo_travel_seconds: currentSettings.torpedo_travel_seconds,
-              ship_health: currentSettings.ship_health,
-              defense_option_count: currentSettings.defense_option_count,
-            }
-          : DEFAULT_SETTINGS;
-        setSettings(resolved);
-        setSavedSettings(resolved);
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load Vocab Battle data.");
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    run();
-    return () => {
-      cancelled = true;
-    };
-  }, [teacherId, schoolId]);
+  const reload = useCallback(async () => {
+    await query.refetch();
+  }, [query]);
 
   const saveSettings = useCallback(
-    async (nextOverride?: Partial<TeacherBattleSettingsFormState>): Promise<TeacherBattleSettingsRecord | null> => {
+    async (
+      nextOverride?: Partial<TeacherBattleSettingsFormState>,
+    ): Promise<TeacherBattleSettingsRecord | null> => {
       if (!teacherId) return null;
       const merged: TeacherBattleSettingsFormState = {
         ...settings,
@@ -126,21 +113,20 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
       setSavingSettings(true);
       try {
         const record = await upsertTeacherBattleSettings(teacherId, merged);
-        const normalized: TeacherBattleSettingsFormState = {
-          active_vocab_list_id: record.active_vocab_list_id,
-          game_mode: record.game_mode,
-          torpedo_travel_seconds: record.torpedo_travel_seconds,
-          ship_health: record.ship_health,
-          defense_option_count: record.defense_option_count,
-        };
+        const normalized = normalizeSettingsRecord(record);
         setSettings(normalized);
-        setSavedSettings(normalized);
+        setSyncedServerSettings(normalized);
+        queryClient.setQueryData<VocabListsQueryData>(queryKey, (prev) =>
+          prev
+            ? { ...prev, settings: normalized }
+            : { own: [], shared: [], settings: normalized },
+        );
         return record;
       } finally {
         setSavingSettings(false);
       }
     },
-    [teacherId, settings],
+    [teacherId, settings, queryClient, queryKey],
   );
 
   const createList = useCallback(
@@ -153,7 +139,11 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
           schoolId: schoolId ?? null,
           input,
         });
-        setMyLists((prev) => [created, ...prev]);
+        queryClient.setQueryData<VocabListsQueryData>(queryKey, (prev) =>
+          prev
+            ? { ...prev, own: [created, ...prev.own] }
+            : { own: [created], shared: [], settings: DEFAULT_SETTINGS },
+        );
 
         if (setActiveImmediately || !settings.active_vocab_list_id) {
           await saveSettings({ active_vocab_list_id: created.id });
@@ -163,7 +153,7 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
         setMutatingList(false);
       }
     },
-    [teacherId, schoolId, settings.active_vocab_list_id, saveSettings],
+    [teacherId, schoolId, settings.active_vocab_list_id, saveSettings, queryClient, queryKey],
   );
 
   const editList = useCallback(
@@ -171,7 +161,14 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
       setMutatingList(true);
       try {
         const updated = await updateVocabList({ listId, input });
-        setMyLists((prev) => prev.map((item) => (item.id === listId ? updated : item)));
+        queryClient.setQueryData<VocabListsQueryData>(queryKey, (prev) =>
+          prev
+            ? {
+                ...prev,
+                own: prev.own.map((item) => (item.id === listId ? updated : item)),
+              }
+            : prev,
+        );
         if (teacherId && settings.active_vocab_list_id === listId) {
           void broadcastTeacherBattleSettingsChanged(teacherId);
         }
@@ -180,7 +177,7 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
         setMutatingList(false);
       }
     },
-    [teacherId, settings.active_vocab_list_id],
+    [teacherId, settings.active_vocab_list_id, queryClient, queryKey],
   );
 
   const removeList = useCallback(
@@ -188,19 +185,30 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
       setMutatingList(true);
       try {
         await deleteVocabList(listId);
-        setMyLists((prev) => prev.filter((item) => item.id !== listId));
-        if (settings.active_vocab_list_id === listId) {
+        const clearedActive = settings.active_vocab_list_id === listId;
+        if (clearedActive) {
           setSettings((prev) => ({ ...prev, active_vocab_list_id: null }));
-          setSavedSettings((prev) => ({ ...prev, active_vocab_list_id: null }));
-          if (teacherId) {
-            void broadcastTeacherBattleSettingsChanged(teacherId);
-          }
+        }
+        queryClient.setQueryData<VocabListsQueryData>(queryKey, (prev) => {
+          if (!prev) return prev;
+          const nextSettings =
+            prev.settings.active_vocab_list_id === listId
+              ? { ...prev.settings, active_vocab_list_id: null }
+              : prev.settings;
+          return {
+            ...prev,
+            own: prev.own.filter((item) => item.id !== listId),
+            settings: nextSettings,
+          };
+        });
+        if (clearedActive && teacherId) {
+          void broadcastTeacherBattleSettingsChanged(teacherId);
         }
       } finally {
         setMutatingList(false);
       }
     },
-    [teacherId, settings.active_vocab_list_id],
+    [teacherId, settings.active_vocab_list_id, queryClient, queryKey],
   );
 
   const importFromSchool = useCallback(
@@ -213,13 +221,17 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
           teacherId,
           schoolId: schoolId ?? null,
         });
-        setMyLists((prev) => [cloned, ...prev]);
+        queryClient.setQueryData<VocabListsQueryData>(queryKey, (prev) =>
+          prev
+            ? { ...prev, own: [cloned, ...prev.own] }
+            : { own: [cloned], shared: [], settings: DEFAULT_SETTINGS },
+        );
         return cloned;
       } finally {
         setMutatingList(false);
       }
     },
-    [teacherId, schoolId],
+    [teacherId, schoolId, queryClient, queryKey],
   );
 
   const isSettingsDirty =
@@ -228,6 +240,12 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
     settings.ship_health !== savedSettings.ship_health ||
     settings.defense_option_count !== savedSettings.defense_option_count;
 
+  const error = query.error
+    ? query.error instanceof Error
+      ? query.error.message
+      : "Failed to load Vocab Battle data."
+    : null;
+
   return {
     myLists,
     schoolLists,
@@ -235,11 +253,11 @@ export function useVocabLists(teacherId: string | undefined, schoolId: string | 
     setSettings,
     savedSettings,
     isSettingsDirty,
-    loading,
+    loading: Boolean(teacherId) && query.isPending,
     savingSettings,
     mutatingList,
     error,
-    reload: loadAll,
+    reload,
     saveSettings,
     createList,
     editList,

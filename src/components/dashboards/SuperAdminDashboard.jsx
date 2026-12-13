@@ -1,7 +1,9 @@
 // src/components/dashboards/SuperAdminDashboard.jsx
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Users, School } from "lucide-react";
+import { queryKeys } from "../../infrastructure/queryClient";
 import {
   approveUserAccount,
   createSchool,
@@ -19,11 +21,11 @@ import AdminUsersTable from "./superAdmin/AdminUsersTable";
 import AdminSchoolsTab from "./superAdmin/AdminSchoolsTab";
 import AdminUserModals from "./superAdmin/AdminUserModals";
 
+const EMPTY_USERS = [];
+const EMPTY_SCHOOLS = [];
+
 export default function SuperAdminDashboard({ setView, appState: _appState, setSelectedTeacherId }) {
-  const [users, setUsers] = useState([]);
-  const [schools, setSchools] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState("users");
 
   // Filters, sorting, and bulk selection
@@ -42,48 +44,30 @@ export default function SuperAdminDashboard({ setView, appState: _appState, setS
   const closeModal = () => setModalState({ type: null, user: null, school: null });
   const showAlert = (title, message, type = "info") => setAlertModal({ isOpen: true, title, message, type });
 
+  const usersQuery = useQuery({
+    queryKey: queryKeys.adminUsers(),
+    queryFn: fetchAllUsers,
+    staleTime: 30_000,
+  });
+
+  const schoolsQuery = useQuery({
+    queryKey: queryKeys.adminSchools(),
+    queryFn: fetchAllSchools,
+    staleTime: 30_000,
+  });
+
+  const users = usersQuery.data ?? EMPTY_USERS;
+  const schools = schoolsQuery.data ?? EMPTY_SCHOOLS;
+  const loading = usersQuery.isPending;
+  const error = usersQuery.error ? "Failed to load users" : "";
+
   const refreshSchools = useCallback(async () => {
-    try {
-      setSchools(await fetchAllSchools());
-    } catch (err) {
-      console.error("Error fetching schools:", err);
-    }
-  }, []);
+    await queryClient.invalidateQueries({ queryKey: queryKeys.adminSchools() });
+  }, [queryClient]);
 
   const refreshUsers = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      setUsers(await fetchAllUsers());
-    } catch (err) {
-      console.error("Error fetching users:", err);
-      setError("Failed to load users");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadInitialData() {
-      const [usersResult, schoolsResult] = await Promise.allSettled([fetchAllUsers(), fetchAllSchools()]);
-      if (cancelled) return;
-      if (usersResult.status === "fulfilled") {
-        setUsers(usersResult.value);
-        setError("");
-      } else {
-        console.error("Error fetching users:", usersResult.reason);
-        setError("Failed to load users");
-      }
-      if (schoolsResult.status === "fulfilled") setSchools(schoolsResult.value);
-      else console.error("Error fetching schools:", schoolsResult.reason);
-      setLoading(false);
-    }
-    loadInitialData();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    await queryClient.invalidateQueries({ queryKey: queryKeys.adminUsers() });
+  }, [queryClient]);
 
   // Derived O(1) lookup maps, stats, filtered & sorted users
   const teachers = useMemo(() => users.filter((u) => u.role === "teacher"), [users]);

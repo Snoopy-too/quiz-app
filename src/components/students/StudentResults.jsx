@@ -687,7 +687,7 @@ export default function StudentResults({ appState, onBack }) {
           {/* Backdrop */}
           <div
             role="presentation"
-            className="absolute inset-0 bg-black bg-opacity-50 transition-opacity"
+            className="absolute inset-0 bg-black/50 transition-opacity"
             onClick={closeDetails}
           ></div>
 

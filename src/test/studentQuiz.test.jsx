@@ -184,10 +184,10 @@ describe("StudentQuiz", () => {
 
     await waitFor(() => {
       expect(screen.getByText("You're in!")).toBeInTheDocument();
+      expect(supabase.channel).toHaveBeenCalledWith("student-session-sess-1");
     });
     expect(screen.getByText("Waiting for the teacher to start the quiz...")).toBeInTheDocument();
     expect(screen.getByText("Algebra Warmup")).toBeInTheDocument();
-    expect(supabase.channel).toHaveBeenCalledWith("student-session-sess-1");
 
     unmount();
 
@@ -303,8 +303,8 @@ describe("StudentQuiz", () => {
 
     await waitFor(() => {
       expect(screen.getByText("The correct answer was:")).toBeInTheDocument();
+      expect(screen.getByText("Correct!")).toBeInTheDocument();
     });
-    expect(screen.getByText("Correct!")).toBeInTheDocument();
     expect(screen.getByText("4")).toBeInTheDocument();
     expect(screen.getByText("250")).toBeInTheDocument();
     expect(screen.getByText("Waiting for next question...")).toBeInTheDocument();

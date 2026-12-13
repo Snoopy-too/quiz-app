@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, RouterProvider, useLocation, useNavigate } from "react-router";
+import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { ToastProvider } from "./components/ui";
 import { evaluateProfileGate, sanitizeNextPath } from "./domain/auth";
+import { createAppQueryClient } from "./infrastructure/queryClient";
 import { AppAuthProvider } from "./routes/authContext";
 import { createAppRouter } from "./routes/router";
 import { supabase } from "./supabaseClient";
@@ -26,6 +28,7 @@ function isGoogleProviderSession(session) {
 }
 
 function AppBootstrapShell() {
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
   const locationRef = useRef(location);
@@ -90,6 +93,7 @@ function AppBootstrapShell() {
       sessionStorage.removeItem("quizapp_selectedTeacherId");
       setSelectedTeacherId(null);
       setAppState((s) => ({ ...s, currentUser: null }));
+      queryClient.clear();
     };
 
     const load = async () => {
@@ -360,7 +364,7 @@ function AppBootstrapShell() {
       ignore = true;
       sub?.subscription?.unsubscribe?.();
     };
-  }, [navigate]);
+  }, [navigate, queryClient]);
 
   const contextValue = useMemo(
     () => ({
@@ -386,11 +390,14 @@ function AppBootstrapShell() {
 }
 
 export default function QuizApp() {
+  const [queryClient] = useState(() => createAppQueryClient());
   const router = useMemo(() => createAppRouter(AppBootstrapShell), []);
 
   return (
-    <ToastProvider>
-      <RouterProvider router={router} />
-    </ToastProvider>
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </QueryClientProvider>
   );
 }

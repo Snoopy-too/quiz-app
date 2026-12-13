@@ -1,64 +1,42 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchStudentDashboardSummary } from "../infrastructure/dashboardRepository";
+import { queryKeys } from "../infrastructure/queryClient";
 import type { StudentDashboardSummary } from "../schemas/dashboard";
 
-const FOCUS_REFETCH_COOLDOWN_MS = 30_000;
-
+/** Fetches and caches student dashboard summary metrics with TanStack Query. */
 export function useStudentDashboard(studentId: string | undefined, enabled = true) {
-  const activeKey = studentId && enabled ? studentId : null;
-  const [data, setData] = useState<StudentDashboardSummary | null>(null);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const lastFetchedAtRef = useRef<number>(0);
+  const queryClient = useQueryClient();
+  const isActive = Boolean(studentId && enabled);
 
-  const load = useCallback(async () => {
-    if (!studentId || !enabled) {
-      return;
-    }
-
-    lastFetchedAtRef.current = Date.now();
-    try {
-      setError(null);
-      const summary = await fetchStudentDashboardSummary(studentId);
-      setData(summary);
-      lastFetchedAtRef.current = Date.now();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load student dashboard");
-    } finally {
-      setLoadedKey(studentId);
-    }
-  }, [studentId, enabled]);
-
-  useEffect(() => {
-    if (!activeKey) return;
-    lastFetchedAtRef.current = 0;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      if (active) void load();
-    }, 0);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [activeKey, load]);
-
-  useEffect(() => {
-    if (!studentId || !enabled) return;
-    const onFocus = () => {
-      if (Date.now() - lastFetchedAtRef.current < FOCUS_REFETCH_COOLDOWN_MS) {
-        return;
-      }
-      void load();
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [studentId, enabled, load]);
+  const query = useQuery<StudentDashboardSummary>({
+    queryKey: queryKeys.studentDashboard(studentId),
+    queryFn: () => fetchStudentDashboardSummary(studentId!),
+    enabled: isActive,
+    staleTime: 30_000,
+  });
 
   const dismissActiveSession = useCallback(() => {
-    setData((prev) => (prev ? { ...prev, activeSession: null } : prev));
-  }, []);
+    if (!studentId) return;
+    queryClient.setQueryData<StudentDashboardSummary | undefined>(
+      queryKeys.studentDashboard(studentId),
+      (prev) => (prev ? { ...prev, activeSession: null } : prev),
+    );
+  }, [queryClient, studentId]);
 
-  const loading = Boolean(activeKey && loadedKey !== activeKey);
+  const refetch = useCallback(async () => {
+    await query.refetch();
+  }, [query]);
 
-  return { data, loading, error, refetch: load, dismissActiveSession };
+  return {
+    data: query.data ?? null,
+    loading: isActive && query.isPending,
+    error: query.error
+      ? query.error instanceof Error
+        ? query.error.message
+        : "Failed to load student dashboard"
+      : null,
+    refetch,
+    dismissActiveSession,
+  };
 }

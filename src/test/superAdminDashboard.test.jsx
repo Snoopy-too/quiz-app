@@ -1,8 +1,10 @@
 import React from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import "../i18n";
 import SuperAdminDashboard from "../components/dashboards/SuperAdminDashboard";
+import { createTestQueryClient } from "../infrastructure/queryClient";
 import { supabase } from "../supabaseClient";
 
 const mockState = {
@@ -97,6 +99,19 @@ const sampleUsers = [
   },
 ];
 
+function renderDashboard() {
+  const client = createTestQueryClient();
+  return render(
+    <QueryClientProvider client={client}>
+      <SuperAdminDashboard
+        appState={{ currentUser: { id: "admin-1", role: "superadmin", name: "Super Admin" } }}
+        setView={vi.fn()}
+        setSelectedTeacherId={vi.fn()}
+      />
+    </QueryClientProvider>,
+  );
+}
+
 describe("SuperAdminDashboard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -105,13 +120,7 @@ describe("SuperAdminDashboard", () => {
   });
 
   it("loads users and schools and displays accurate summary statistics", async () => {
-    render(
-      <SuperAdminDashboard
-        appState={{ currentUser: { id: "admin-1", role: "superadmin", name: "Super Admin" } }}
-        setView={vi.fn()}
-        setSelectedTeacherId={vi.fn()}
-      />,
-    );
+    renderDashboard();
 
     await waitFor(() => {
       expect(screen.getByText("alice@school.edu")).toBeInTheDocument();
@@ -131,13 +140,7 @@ describe("SuperAdminDashboard", () => {
   });
 
   it("filters rendered user rows by search term and role filter", async () => {
-    render(
-      <SuperAdminDashboard
-        appState={{ currentUser: { id: "admin-1", role: "superadmin", name: "Super Admin" } }}
-        setView={vi.fn()}
-        setSelectedTeacherId={vi.fn()}
-      />,
-    );
+    renderDashboard();
 
     await waitFor(() => {
       expect(screen.getByText("alice@school.edu")).toBeInTheDocument();
@@ -160,13 +163,7 @@ describe("SuperAdminDashboard", () => {
   });
 
   it("sorts by Name, School, and Teacher headers without crashing on null school_id or teacher_id", async () => {
-    render(
-      <SuperAdminDashboard
-        appState={{ currentUser: { id: "admin-1", role: "superadmin", name: "Super Admin" } }}
-        setView={vi.fn()}
-        setSelectedTeacherId={vi.fn()}
-      />,
-    );
+    renderDashboard();
 
     await waitFor(() => {
       expect(screen.getByText("Alice Tanaka")).toBeInTheDocument();
@@ -211,13 +208,7 @@ describe("SuperAdminDashboard", () => {
   });
 
   it("opens delete confirmation modal, calls delete_user_account_admin RPC, and displays schools tab", async () => {
-    render(
-      <SuperAdminDashboard
-        appState={{ currentUser: { id: "admin-1", role: "superadmin", name: "Super Admin" } }}
-        setView={vi.fn()}
-        setSelectedTeacherId={vi.fn()}
-      />,
-    );
+    renderDashboard();
 
     await waitFor(() => {
       expect(screen.getByText("Bob Sato")).toBeInTheDocument();
