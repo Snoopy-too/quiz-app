@@ -16,6 +16,7 @@ export interface AppAuthContextValue {
   selectedTeacherId: string | null;
   setSelectedTeacherId: Dispatch<SetStateAction<string | null>>;
   refreshProfile: () => Promise<AuthProfile | null>;
+  logout: () => Promise<void>;
 }
 
 const AppAuthContext = createContext<AppAuthContextValue | null>(null);

@@ -8,6 +8,7 @@ export interface AppShellProps {
   setView: (view: string, data?: LegacyNavData) => void;
   appState: unknown;
   pendingAssignmentCount?: number;
+  onLogout?: () => Promise<void> | void;
   children: ReactNode;
 }
 
@@ -17,6 +18,7 @@ export function AppShell({
   setView,
   appState,
   pendingAssignmentCount = 0,
+  onLogout,
   children,
 }: AppShellProps) {
   const { t } = useTranslation();
@@ -35,6 +37,7 @@ export function AppShell({
         setView={setView}
         appState={appState}
         pendingAssignmentCount={pendingAssignmentCount}
+        onLogout={onLogout}
       />
 
       <main

@@ -19,7 +19,6 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { usePwaInstall } from "../../hooks/usePwaInstall";
-import { supabase } from "../../supabaseClient";
 import ConfirmModal from "../common/ConfirmModal";
 import InstallGuideDialog from "../common/InstallGuideDialog";
 import LanguageSwitcher from "../common/LanguageSwitcher";
@@ -30,6 +29,7 @@ export default function VerticalNav({
   setView,
   appState,
   pendingAssignmentCount = 0,
+  onLogout,
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -62,36 +62,7 @@ export default function VerticalNav({
 
   const handleLogout = async () => {
     setShowLogoutModal(false);
-    try {
-      const keysToRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && (key.startsWith("sb-") || key.includes("supabase"))) {
-          keysToRemove.push(key);
-        }
-      }
-      keysToRemove.forEach((key) => localStorage.removeItem(key));
-
-      sessionStorage.removeItem("quizapp_activeFolder");
-      sessionStorage.removeItem("quizapp_selectedTeacherId");
-      sessionStorage.removeItem("quizapp_registered_email");
-      sessionStorage.removeItem("quizapp_switch_team_session_id");
-      sessionStorage.setItem("quizapp_logout_initiated", "true");
-
-      await supabase.auth.signOut({ scope: "global" });
-
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const key = localStorage.key(i);
-        if (key && (key.startsWith("sb-") || key.includes("supabase"))) {
-          localStorage.removeItem(key);
-        }
-      }
-
-      window.location.href = `${window.location.origin}/login`;
-    } catch (error) {
-      console.error("Logout error:", error);
-      window.location.href = `${window.location.origin}/login`;
-    }
+    await onLogout?.();
   };
 
   const getNavSections = () => {

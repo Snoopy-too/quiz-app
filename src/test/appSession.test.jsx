@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import "../i18n";
 import App from "../App";
@@ -14,6 +14,7 @@ vi.mock("../supabaseClient", () => ({
       signOut: vi.fn(),
     },
     rpc: vi.fn(() => Promise.resolve({ data: 0, error: null })),
+    removeAllChannels: vi.fn(),
     from: vi.fn(() => ({
       select: vi.fn(() => ({
         eq: vi.fn(() => ({
@@ -169,5 +170,78 @@ describe("App Session Bootstrapping", () => {
       expect(screen.getByTestId("student-quiz")).toBeInTheDocument();
     }, { timeout: 5000 });
     expect(screen.queryByTestId("student-dashboard")).not.toBeInTheDocument();
+  });
+
+  it("logs out via SPA navigation to /login without ?next= or loading-screen flicker", async () => {
+    let authChangeCallback = null;
+    supabaseClient.supabase.auth.onAuthStateChange.mockImplementation((cb) => {
+      authChangeCallback = cb;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+
+    let resolveSignOut;
+    supabaseClient.supabase.auth.signOut.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSignOut = resolve;
+        }),
+    );
+
+    supabaseClient.supabase.auth.getSession.mockResolvedValue({
+      data: { session: { user: { id: "teacher-123", app_metadata: {} } } },
+      error: null,
+    });
+
+    const mockProfile = {
+      id: "teacher-123",
+      role: "teacher",
+      name: "Test Teacher",
+      email: "t@test.com",
+      approved: true,
+      verified: true,
+    };
+    supabaseClient.supabase.from.mockImplementation((table) => {
+      if (table === "users") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: mockProfile, error: null }),
+        };
+      }
+      return { select: vi.fn() };
+    });
+
+    localStorage.setItem("sb-project-auth-token", "secret");
+    sessionStorage.setItem("quizapp_activeFolder", "folder-1");
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("teacher-dashboard")).toBeInTheDocument();
+    }, { timeout: 5000 });
+
+    fireEvent.click(screen.getByRole("button", { name: /^logout$/i }));
+    const confirmButtons = screen.getAllByRole("button", { name: /^logout$/i });
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+
+    // Immediately routes to /login without waiting for global signOut or appending ?next=
+    await waitFor(() => {
+      expect(screen.getByTestId("login-view")).toBeInTheDocument();
+    });
+    expect(window.location.pathname).toBe("/login");
+    expect(window.location.search).toBe("");
+    expect(screen.queryByRole("status", { name: /loading/i })).not.toBeInTheDocument();
+    expect(localStorage.getItem("sb-project-auth-token")).toBeNull();
+    expect(sessionStorage.getItem("quizapp_activeFolder")).toBeNull();
+    expect(supabaseClient.supabase.auth.signOut).toHaveBeenCalledWith({ scope: "global" });
+
+    // Completing signOut & SIGNED_OUT callback keeps login mounted cleanly
+    authChangeCallback?.("SIGNED_OUT", null);
+    resolveSignOut?.({ error: null });
+
+    await waitFor(() => {
+      expect(sessionStorage.getItem("quizapp_logout_initiated")).toBeNull();
+    });
+    expect(screen.getByTestId("login-view")).toBeInTheDocument();
   });
 });

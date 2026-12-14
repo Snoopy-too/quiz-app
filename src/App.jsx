@@ -27,6 +27,19 @@ function isGoogleProviderSession(session) {
   return providers.includes("google") || primaryProvider === "google";
 }
 
+function clearSupabaseAuthStorage() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key && (key.startsWith("sb-") || key.includes("supabase"))) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function AppBootstrapShell() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -53,6 +66,7 @@ function AppBootstrapShell() {
   });
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
+  const logoutSeqRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -84,17 +98,58 @@ function AppBootstrapShell() {
     return null;
   }, []);
 
+  const clearSessionOnSignOut = useCallback(() => {
+    try {
+      sessionStorage.removeItem("quizapp_activeFolder");
+      sessionStorage.removeItem("quizapp_selectedTeacherId");
+      sessionStorage.removeItem("quizapp_registered_email");
+      sessionStorage.removeItem("quizapp_switch_team_session_id");
+    } catch {
+      // Ignore storage errors
+    }
+    setSelectedTeacherId((prev) => (prev === null ? prev : null));
+    setAppState((s) => (s.currentUser === null ? s : { ...s, currentUser: null }));
+    queryClient.clear();
+  }, [queryClient]);
+
+  const logout = useCallback(async () => {
+    const seq = ++logoutSeqRef.current;
+
+    clearSupabaseAuthStorage();
+    try {
+      sessionStorage.setItem("quizapp_logout_initiated", "true");
+    } catch {
+      // Ignore storage errors
+    }
+
+    clearSessionOnSignOut();
+    setError(null);
+    setSuccess(null);
+    navigate("/login", { replace: true });
+
+    if (typeof supabase.removeAllChannels === "function") {
+      void supabase.removeAllChannels();
+    }
+
+    try {
+      await supabase.auth.signOut({ scope: "global" });
+    } catch (err) {
+      console.error("Logout error:", err);
+    } finally {
+      clearSupabaseAuthStorage();
+      if (logoutSeqRef.current === seq) {
+        try {
+          sessionStorage.removeItem("quizapp_logout_initiated");
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+  }, [clearSessionOnSignOut, navigate]);
+
   useEffect(() => {
     let ignore = false;
     let oauthProfileCreationHandled = false;
-
-    const clearSessionOnSignOut = () => {
-      sessionStorage.removeItem("quizapp_activeFolder");
-      sessionStorage.removeItem("quizapp_selectedTeacherId");
-      setSelectedTeacherId(null);
-      setAppState((s) => ({ ...s, currentUser: null }));
-      queryClient.clear();
-    };
 
     const load = async () => {
       const hashParams = new URLSearchParams(window.location.hash.substring(1));
@@ -364,7 +419,7 @@ function AppBootstrapShell() {
       ignore = true;
       sub?.subscription?.unsubscribe?.();
     };
-  }, [navigate, queryClient]);
+  }, [clearSessionOnSignOut, navigate]);
 
   const contextValue = useMemo(
     () => ({
@@ -378,8 +433,9 @@ function AppBootstrapShell() {
       selectedTeacherId,
       setSelectedTeacherId,
       refreshProfile,
+      logout,
     }),
-    [appState, authReady, error, success, selectedTeacherId, refreshProfile],
+    [appState, authReady, error, success, selectedTeacherId, refreshProfile, logout],
   );
 
   return (

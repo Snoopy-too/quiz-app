@@ -12,6 +12,20 @@ function AuthLoadingScreen() {
   );
 }
 
+function buildLoginRedirectPath(location: { pathname: string; search: string }): string {
+  try {
+    if (typeof sessionStorage !== "undefined" && sessionStorage.getItem("quizapp_logout_initiated")) {
+      return "/login";
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  const target = `${location.pathname}${location.search}`;
+  return target && target !== "/" && target !== "/login"
+    ? `/login?next=${encodeURIComponent(target)}`
+    : "/login";
+}
+
 export function RequireGuest({ children }: { children: ReactNode }) {
   const { appState, authReady } = useAppAuth();
   const location = useLocation();
@@ -46,11 +60,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
 
   const user = appState.currentUser;
   if (!user) {
-    const target = `${location.pathname}${location.search}`;
-    const nextQuery = target && target !== "/" && target !== "/login"
-      ? `?next=${encodeURIComponent(target)}`
-      : "";
-    return <Navigate to={`/login${nextQuery}`} replace />;
+    return <Navigate to={buildLoginRedirectPath(location)} replace />;
   }
 
   if (!user.role && location.pathname !== "/complete-profile") {
@@ -76,11 +86,7 @@ export function RequireRole({
 
   const user = appState.currentUser;
   if (!user) {
-    const target = `${location.pathname}${location.search}`;
-    const nextQuery = target && target !== "/" && target !== "/login"
-      ? `?next=${encodeURIComponent(target)}`
-      : "";
-    return <Navigate to={`/login${nextQuery}`} replace />;
+    return <Navigate to={buildLoginRedirectPath(location)} replace />;
   }
 
   const gate = evaluateProfileGate(user);

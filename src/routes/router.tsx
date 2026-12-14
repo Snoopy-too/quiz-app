@@ -11,6 +11,7 @@ import {
   type RouteObject,
 } from "react-router";
 import ErrorBoundary from "../components/common/ErrorBoundary.jsx";
+import Login from "../components/auth/Login";
 import { Spinner } from "../components/ui";
 import { resolveLandingPath } from "../domain/auth";
 import { queryKeys } from "../infrastructure/queryClient";
@@ -24,7 +25,6 @@ import RouteErrorFallback from "./RouteErrorFallback";
 
 const AppShell = lazyWithRetry(() => import("../components/layout/AppShell"));
 
-const Login = lazyWithRetry(() => import("../components/auth/Login"));
 const Register = lazyWithRetry(() => import("../components/auth/Register"));
 const RegistrationSuccess = lazyWithRetry(() => import("../components/auth/RegistrationSuccess"));
 const VerifyEmail = lazyWithRetry(() => import("../components/auth/VerifyEmail"));
@@ -81,7 +81,7 @@ function RootRedirect() {
 }
 
 function ShellFrame() {
-  const { appState } = useAppAuth();
+  const { appState, logout } = useAppAuth();
   const setView = useLegacySetView();
   const location = useLocation();
   const currentView = pathToView(location.pathname);
@@ -136,6 +136,7 @@ function ShellFrame() {
         setView={setView}
         appState={appState}
         pendingAssignmentCount={displayedPendingCount}
+        onLogout={logout}
       >
         <LazyWrap>
           <Outlet />
@@ -151,17 +152,15 @@ function LoginRoute() {
   const { appState, setAppState, setError, setSuccess, error, success } = useAppAuth();
   const setView = useLegacySetView();
   return (
-    <LazyWrap>
-      <Login
-        appState={appState}
-        setAppState={setAppState}
-        setView={setView}
-        setError={setError}
-        setSuccess={setSuccess}
-        globalError={error}
-        globalSuccess={success}
-      />
-    </LazyWrap>
+    <Login
+      appState={appState}
+      setAppState={setAppState}
+      setView={setView}
+      setError={setError}
+      setSuccess={setSuccess}
+      globalError={error}
+      globalSuccess={success}
+    />
   );
 }
 
