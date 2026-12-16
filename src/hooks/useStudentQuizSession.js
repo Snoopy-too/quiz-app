@@ -703,6 +703,7 @@ export default function useStudentQuizSession({ sessionId, currentUser, setView 
   }, [isQuestionInteractive, session?.randomize_answers, currentQuestion, sessionId]);
 
   const activeSessionId = session?.id;
+  const activeSessionPin = session?.pin;
   const activeTeamId = participant?.team_id;
 
   const handleLeaveWaitingTeam = useCallback(() => {
@@ -721,7 +722,16 @@ export default function useStudentQuizSession({ sessionId, currentUser, setView 
             userId,
             teamId: activeTeamId,
           });
-          sessionStorage.setItem("quizapp_switch_team_session_id", activeSessionId);
+          try {
+            if (activeSessionPin) {
+              sessionStorage.setItem("quizapp_switch_team_pin", activeSessionPin);
+            }
+            if (activeSessionId) {
+              sessionStorage.setItem("quizapp_switch_team_session_id", activeSessionId);
+            }
+          } catch {
+            // Ignore storage errors
+          }
           setView("student-dashboard");
         } catch (err) {
           console.error("[StudentQuiz] Error leaving waiting room team:", err);
@@ -736,7 +746,7 @@ export default function useStudentQuizSession({ sessionId, currentUser, setView 
         }
       },
     });
-  }, [activeSessionId, userId, activeTeamId, setView, t]);
+  }, [activeSessionId, activeSessionPin, userId, activeTeamId, setView, t]);
 
   const closeAlertModal = useCallback(() => {
     setAlertModal((prev) => ({ ...prev, isOpen: false }));

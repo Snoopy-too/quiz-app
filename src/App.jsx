@@ -104,6 +104,8 @@ function AppBootstrapShell() {
       sessionStorage.removeItem("quizapp_selectedTeacherId");
       sessionStorage.removeItem("quizapp_registered_email");
       sessionStorage.removeItem("quizapp_switch_team_session_id");
+      sessionStorage.removeItem("quizapp_switch_team_pin");
+      sessionStorage.removeItem("quizapp_create_team_direct");
     } catch {
       // Ignore storage errors
     }

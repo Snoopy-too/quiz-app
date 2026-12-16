@@ -65,7 +65,10 @@ export default function StudentDashboard({
 
   const [subView, setSubView] = useState(() => {
     try {
-      if (sessionStorage.getItem("quizapp_switch_team_session_id")) {
+      if (
+        sessionStorage.getItem("quizapp_switch_team_pin") ||
+        sessionStorage.getItem("quizapp_switch_team_session_id")
+      ) {
         return "create-team";
       }
     } catch {
@@ -73,6 +76,8 @@ export default function StudentDashboard({
     }
     return "dashboard";
   });
+
+  const [createTeamLaunch, setCreateTeamLaunch] = useState(null);
 
   const [pinOverride, setPinOverride] = useState(null);
   const [pinFieldError, setPinFieldError] = useState(null);
@@ -156,7 +161,11 @@ export default function StudentDashboard({
           setView={setView}
           error={error}
           setError={setError}
+          initialSession={createTeamLaunch?.session ?? null}
+          directCreate={Boolean(createTeamLaunch?.directCreate)}
           onBack={() => {
+            setCreateTeamLaunch(null);
+            joinQuiz.cancelJoinTeam();
             setSubView("dashboard");
             setError?.(null);
           }}
@@ -212,14 +221,17 @@ export default function StudentDashboard({
               <Button
                 className="w-full justify-start p-4 h-auto text-left"
                 onClick={() => {
-                  if (joinQuiz.teamModeSession?.id) {
-                    try {
-                      sessionStorage.setItem("quizapp_switch_team_session_id", joinQuiz.teamModeSession.id);
-                      sessionStorage.setItem("quizapp_create_team_direct", "1");
-                    } catch {
-                      // Ignore storage error
-                    }
+                  try {
+                    sessionStorage.removeItem("quizapp_switch_team_session_id");
+                    sessionStorage.removeItem("quizapp_switch_team_pin");
+                    sessionStorage.removeItem("quizapp_create_team_direct");
+                  } catch {
+                    // Ignore storage error
                   }
+                  setCreateTeamLaunch({
+                    session: joinQuiz.teamModeSession,
+                    directCreate: true,
+                  });
                   joinQuiz.setShowTeamModeOptions(false);
                   setSubView("create-team");
                 }}
@@ -442,11 +454,14 @@ export default function StudentDashboard({
                   <div className="flex items-center justify-between pt-1 text-sm">
                     <button
                       type="button"
-                      onClick={() => setSubView("create-team")}
+                      onClick={() => {
+                        setCreateTeamLaunch(null);
+                        setSubView("create-team");
+                      }}
                       className="inline-flex items-center gap-1.5 font-medium text-accent-500 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 rounded"
                     >
                       <Users className="h-4 w-4" aria-hidden="true" />
-                      {t("student.joinAsTeamLink", "Join as a team")}
+                      {t("student.joinAsTeamLink", "Create or join a team")}
                     </button>
                   </div>
                 </div>

@@ -7,7 +7,16 @@ import { leaveTeamAndSession } from "../../utils/teamCleanup";
 import { saveActiveSession } from "../../utils/sessionPersistence";
 import JoinTeam from "./JoinTeam";
 
-export default function CreateTeam({ appState, setView, error, setError, onBack, isApproved }) {
+export default function CreateTeam({
+  appState,
+  setView,
+  error,
+  setError,
+  onBack,
+  isApproved,
+  initialSession = null,
+  directCreate = false,
+}) {
   const { t } = useTranslation();
   const [teamName, setTeamName] = useState("");
   const [classmates, setClassmates] = useState([]);
@@ -16,8 +25,8 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
   const [loadingClassmates, setLoadingClassmates] = useState(true);
   const [createdTeam, setCreatedTeam] = useState(null);
 
-  const [quizPin, setQuizPin] = useState("");
-  const [session, setSession] = useState(null);
+  const [quizPin, setQuizPin] = useState(initialSession?.pin || "");
+  const [session, setSession] = useState(initialSession);
 
   // New states for device mode and team code
   const [isSharedDevice, setIsSharedDevice] = useState(false);
@@ -26,7 +35,9 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
   const [codeCopied, setCodeCopied] = useState(false);
 
   // Team mode options state
-  const [showTeamOptions, setShowTeamOptions] = useState(false);
+  const [showTeamOptions, setShowTeamOptions] = useState(
+    Boolean(initialSession) && !directCreate,
+  );
   const [showJoinTeam, setShowJoinTeam] = useState(false);
 
   // States for live team members preview and cancellation on code screen
@@ -37,14 +48,23 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
   const teacherId = appState.currentUser?.teacher_id;
   const isLoadingClassmates = Boolean(isApproved) && loadingClassmates;
 
-  // Check if returning from StudentQuiz waiting room via "Leave / Switch Team" or handed off from PIN entry
+  // Check if returning from StudentQuiz waiting room via "Leave / Switch Team"
   useEffect(() => {
-    const switchSessionId = sessionStorage.getItem('quizapp_switch_team_session_id');
-    const directCreate = sessionStorage.getItem('quizapp_create_team_direct') === '1';
-    if (!switchSessionId) return undefined;
+    let switchPin = null;
+    let switchSessionId = null;
+    let storedDirectCreate = false;
+    try {
+      switchPin = sessionStorage.getItem("quizapp_switch_team_pin");
+      switchSessionId = sessionStorage.getItem("quizapp_switch_team_session_id");
+      storedDirectCreate = sessionStorage.getItem("quizapp_create_team_direct") === "1";
+      sessionStorage.removeItem("quizapp_switch_team_pin");
+      sessionStorage.removeItem("quizapp_switch_team_session_id");
+      sessionStorage.removeItem("quizapp_create_team_direct");
+    } catch {
+      return undefined;
+    }
 
-    sessionStorage.removeItem('quizapp_switch_team_session_id');
-    sessionStorage.removeItem('quizapp_create_team_direct');
+    if (initialSession || (!switchPin && !switchSessionId)) return undefined;
 
     let cancelled = false;
     Promise.resolve().then(async () => {
@@ -52,23 +72,35 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
       setLoading(true);
       setError(null);
       try {
-        const { data: foundSession, error: sErr } = await supabase
-          .from("quiz_sessions")
-          .select("*")
-          .eq("id", switchSessionId)
-          .single();
+        let foundSession = null;
+
+        if (switchPin) {
+          const { data: rpcSessions, error: rpcErr } = await supabase.rpc(
+            "lookup_session_by_pin",
+            { p_pin: switchPin },
+          );
+          if (rpcErr) throw rpcErr;
+          foundSession = Array.isArray(rpcSessions) ? rpcSessions[0] ?? null : null;
+        } else if (switchSessionId) {
+          const { data: directSession, error: sErr } = await supabase
+            .from("quiz_sessions")
+            .select("*")
+            .eq("id", switchSessionId)
+            .maybeSingle();
+          if (sErr) throw sErr;
+          foundSession = directSession;
+        }
 
         if (cancelled) return;
-        if (sErr) throw sErr;
         if (
           foundSession &&
-          foundSession.status !== 'completed' &&
-          foundSession.status !== 'cancelled' &&
-          foundSession.mode === 'team'
+          foundSession.status !== "completed" &&
+          foundSession.status !== "cancelled" &&
+          foundSession.mode === "team"
         ) {
           setSession(foundSession);
-          setQuizPin(foundSession.pin || "");
-          setShowTeamOptions(!directCreate);
+          setQuizPin(foundSession.pin || switchPin || "");
+          setShowTeamOptions(!storedDirectCreate);
         }
       } catch (err) {
         if (!cancelled) {
@@ -84,7 +116,7 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
     return () => {
       cancelled = true;
     };
-  }, [setError]);
+  }, [initialSession, setError]);
 
   // Poll live team members while on the team code display screen (paused when tab hidden)
   useEffect(() => {
@@ -116,7 +148,7 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
     };
 
     fetchMembers();
-    const interval = setInterval(fetchMembers, 3000);
+    const interval = setInterval(fetchMembers, 5000);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
@@ -621,7 +653,7 @@ export default function CreateTeam({ appState, setView, error, setError, onBack,
     <div className="bg-gradient-to-br from-blue-500 to-cyan-500 min-h-screen flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-2xl p-8 w-full max-w-2xl">
         <button
-          onClick={() => setSession(null)} // Go back to PIN
+          onClick={() => setShowTeamOptions(true)}
           className="flex items-center gap-2 text-gray-600 hover:text-gray-800 mb-4"
         >
           <ArrowLeft size={20} />
