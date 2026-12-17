@@ -13,6 +13,12 @@ import {
   getOtherRole,
   launchTorpedo,
 } from "../domain/vocabBattle/engine";
+import {
+  areBattleStatesEquivalent,
+  deriveCompletedBattleState,
+  sanitizeInterruptedFlightState,
+  shouldAdoptSyncedState,
+} from "../domain/vocabBattle/sync";
 import type {
   BattleSceneEffect,
   LiveBattleState,
@@ -33,6 +39,34 @@ import {
   subscribeVocabBattleChannel,
   type VocabBattleRealtimeClient,
 } from "../infrastructure/vocabBattleRealtime";
+
+const ATTACKER_WATCHDOG_BUFFER_MS = 1600;
+const DB_RECONCILE_TIMEOUT_MS = 1500;
+const STALL_GUARD_EXTRA_MS = 2500;
+const RESYNC_THROTTLE_MS = 1000;
+const COUNTER_SYNC_THROTTLE_MS = 1000;
+
+async function fetchMatchWithTimeout(
+  matchId: string,
+  timeoutMs: number,
+): Promise<VocabBattleMatchRecord | null> {
+  let timerId: number | null = null;
+  try {
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        resolve(null);
+      }, timeoutMs);
+    });
+    return await Promise.race([fetchBattleMatchById(matchId), timeoutPromise]);
+  } catch {
+    return null;
+  } finally {
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+    }
+  }
+}
 
 export interface TorpedoFlightTiming {
   shotId: string;
@@ -76,6 +110,24 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
   const sceneListenerRef = useRef<((effect: BattleSceneEffect) => void) | null>(null);
   const completedSentRef = useRef<boolean>(false);
   const onRematchNavRef = useRef(onRematchNavigate);
+  const mountedRef = useRef<boolean>(true);
+  const activeMatchIdRef = useRef<string | undefined>(matchId);
+  const lastResolvedShotRef = useRef<{ shotId: string; kind: "intercept" | "impact" } | null>(null);
+  const lastResyncRequestAtRef = useRef<number>(-Infinity);
+  const lastCounterSyncRef = useRef<{ seq: number; atMs: number } | null>(null);
+  const reconcilingDbPromiseRef = useRef<Promise<boolean> | null>(null);
+  const reconcileFromDatabaseRef = useRef<(() => Promise<boolean>) | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeMatchIdRef.current = matchId;
+  }, [matchId]);
 
   useEffect(() => {
     onRematchNavRef.current = onRematchNavigate;
@@ -206,6 +258,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       clearTurnTimers();
       setFlightTiming(null);
       setIsDudLocked(false);
+      lastResolvedShotRef.current = { shotId, kind: "impact" };
       const defenderRole = getOtherRole(curState.attackerRole);
       const nextState = applyTorpedoImpact(curState, overrideDudAttempts);
       updateBattleState(nextState);
@@ -233,7 +286,11 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
           startSinkingCinematic();
         }
       } else {
-        if (myRoleRef.current === getOtherRole(nextState.attackerRole) || myRoleRef.current === "host") {
+        if (
+          shouldBroadcast ||
+          myRoleRef.current === getOtherRole(nextState.attackerRole) ||
+          myRoleRef.current === "host"
+        ) {
           checkpointBattleMatchState(curMatch.id, nextState);
         }
         scheduleLearningPauseEnd(nextState.seq);
@@ -249,26 +306,307 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     ],
   );
 
+  const sendCurrentSyncState = useCallback((force = false) => {
+    const curState = stateRef.current;
+    const role = myRoleRef.current;
+    if (!curState || !role || curState.phase === "waiting") return;
+
+    const now = performance.now();
+    if (!force) {
+      const prev = lastCounterSyncRef.current;
+      if (prev && prev.seq === curState.seq && now - prev.atMs < COUNTER_SYNC_THROTTLE_MS) {
+        return;
+      }
+    }
+    lastCounterSyncRef.current = { seq: curState.seq, atMs: now };
+
+    const shotElapsedMs =
+      curState.phase === "torpedo_in_flight" && curState.activeShot
+        ? Math.max(0, now - shotLaunchedPerfMsRef.current)
+        : null;
+
+    void realtimeRef.current?.send({
+      type: "sync_state",
+      state: curState,
+      shotElapsedMs,
+      senderRole: role,
+    });
+  }, []);
+
+  const requestResync = useCallback((opts?: { force?: boolean; includeDb?: boolean }) => {
+    const curMatch = matchRef.current;
+    const role = myRoleRef.current;
+    if (!curMatch || !role || curMatch.status !== "active") return;
+
+    const now = performance.now();
+    if (!opts?.force && now - lastResyncRequestAtRef.current < RESYNC_THROTTLE_MS) {
+      return;
+    }
+    lastResyncRequestAtRef.current = now;
+
+    void realtimeRef.current?.send({ type: "sync_request", requesterRole: role });
+    if (opts?.includeDb !== false) {
+      void reconcileFromDatabaseRef.current?.();
+    }
+  }, []);
+
   const scheduleShotTimers = useCallback(
     (shotId: string, durationMs: number, defenderIsMe: boolean) => {
       if (impactWatchdogRef.current !== null) {
         window.clearTimeout(impactWatchdogRef.current);
       }
-      // Defender resolves exact expiry; host acts as watchdog +1600ms later if defender disconnects
-      const timeoutMs = defenderIsMe ? durationMs : durationMs + 1600;
+      // Defender resolves exact expiry; attacker runs a fallback watchdog +1600ms later
+      const timeoutMs = defenderIsMe ? durationMs : durationMs + ATTACKER_WATCHDOG_BUFFER_MS;
       impactWatchdogRef.current = window.setTimeout(() => {
         impactWatchdogRef.current = null;
-        triggerTorpedoImpact(shotId, undefined, true);
+        if (defenderIsMe) {
+          triggerTorpedoImpact(shotId, undefined, true);
+          return;
+        }
+
+        // Before unilaterally declaring impact as attacker, check peer & DB checkpoints so a
+        // dropped intercept_success broadcast cannot fork the match into a false hit streak.
+        void (async () => {
+          const curMatch = matchRef.current;
+          const curState = stateRef.current;
+          const role = myRoleRef.current;
+          if (
+            !curMatch ||
+            !curState ||
+            !role ||
+            curState.phase !== "torpedo_in_flight" ||
+            curState.activeShot?.shotId !== shotId
+          ) {
+            return;
+          }
+
+          void realtimeRef.current?.send({ type: "sync_request", requesterRole: role });
+          const adopted = await (reconcileFromDatabaseRef.current?.() ?? Promise.resolve(false));
+          if (adopted || !mountedRef.current || activeMatchIdRef.current !== curMatch.id) {
+            return;
+          }
+
+          const latestState = stateRef.current;
+          if (
+            !latestState ||
+            latestState.phase !== "torpedo_in_flight" ||
+            latestState.activeShot?.shotId !== shotId
+          ) {
+            return;
+          }
+
+          triggerTorpedoImpact(shotId, undefined, true);
+        })();
       }, timeoutMs);
     },
     [triggerTorpedoImpact],
   );
+
+  const applyAuthoritativeState = useCallback(
+    (
+      remoteState: LiveBattleState,
+      sourceRole: PlayerRole | "db",
+      shotElapsedMs: number | null,
+    ): boolean => {
+      const curMatch = matchRef.current;
+      const curState = stateRef.current;
+      const myCurrentRole = myRoleRef.current;
+      if (!curMatch || !curState || !myCurrentRole) return false;
+
+      if (!shouldAdoptSyncedState(curState, remoteState, sourceRole, myCurrentRole)) {
+        if (sourceRole !== "db" && !areBattleStatesEquivalent(curState, remoteState)) {
+          sendCurrentSyncState(false);
+        }
+        return false;
+      }
+
+      clearTurnTimers();
+      setIsDudLocked(false);
+
+      const wasFinished = curState.phase === "finished";
+      const isEnteringShipSunk =
+        !wasFinished &&
+        remoteState.phase === "finished" &&
+        remoteState.finishReason === "ship_sunk";
+      const hpChanged =
+        remoteState.hostHp !== curState.hostHp || remoteState.guestHp !== curState.guestHp;
+      const shotChanged =
+        curState.phase === "torpedo_in_flight" &&
+        (remoteState.phase !== "torpedo_in_flight" ||
+          curState.activeShot?.shotId !== remoteState.activeShot?.shotId);
+
+      if (
+        curState.phase === "torpedo_in_flight" &&
+        curState.activeShot &&
+        remoteState.phase !== "torpedo_in_flight"
+      ) {
+        lastResolvedShotRef.current = {
+          shotId: curState.activeShot.shotId,
+          kind: remoteState.phase === "attack_select" ? "intercept" : "impact",
+        };
+      }
+
+      updateBattleState(remoteState);
+
+      if (isEnteringShipSunk) {
+        setFlightTiming(null);
+        const sunkRole: PlayerRole = remoteState.hostHp <= 0 ? "host" : "guest";
+        emitSceneEffect({
+          kind: "impact",
+          shotId: `sync-sink-${remoteState.seq}`,
+          defenderRole: sunkRole,
+          sunk: true,
+        });
+        startSinkingCinematic();
+        if (sourceRole !== "db" && curMatch.status !== "completed") {
+          void persistCompletion(curMatch, remoteState);
+        }
+        return true;
+      }
+
+      if (hpChanged || shotChanged) {
+        const instantSinkRole: PlayerRole | null =
+          remoteState.phase === "finished" && remoteState.finishReason === "ship_sunk"
+            ? remoteState.hostHp <= 0
+              ? "host"
+              : remoteState.guestHp <= 0
+                ? "guest"
+                : null
+            : null;
+        emitSceneEffect({
+          kind: "reset",
+          hostHp: remoteState.hostHp,
+          guestHp: remoteState.guestHp,
+          maxHp: curMatch.settings_snapshot.shipHealth,
+          instantSinkRole,
+        });
+      }
+
+      if (remoteState.phase === "torpedo_in_flight" && remoteState.activeShot) {
+        const shot = remoteState.activeShot;
+        const clampedElapsedMs = Math.max(0, shotElapsedMs ?? 0);
+        const launchAtMs = performance.now() - clampedElapsedMs;
+        shotLaunchedPerfMsRef.current = launchAtMs;
+        setFlightTiming({
+          shotId: shot.shotId,
+          launchAtMs,
+          durationMs: shot.travelDurationMs,
+        });
+        const remainingMs = Math.max(500, shot.travelDurationMs - clampedElapsedMs);
+        emitSceneEffect({
+          kind: "launch",
+          shotId: shot.shotId,
+          fromRole: remoteState.attackerRole,
+          labelJa: shot.ja,
+          durationMs: remainingMs,
+        });
+        const defenderIsMe = myCurrentRole === getOtherRole(remoteState.attackerRole);
+        scheduleShotTimers(shot.shotId, remainingMs, defenderIsMe);
+      } else if (remoteState.phase === "learning_pause") {
+        setFlightTiming(null);
+        scheduleLearningPauseEnd(remoteState.seq);
+      } else {
+        setFlightTiming(null);
+        if (
+          remoteState.phase === "finished" &&
+          sourceRole !== "db" &&
+          curMatch.status !== "completed"
+        ) {
+          void persistCompletion(curMatch, remoteState);
+        }
+      }
+
+      return true;
+    },
+    [
+      clearTurnTimers,
+      emitSceneEffect,
+      persistCompletion,
+      scheduleLearningPauseEnd,
+      scheduleShotTimers,
+      sendCurrentSyncState,
+      startSinkingCinematic,
+      updateBattleState,
+    ],
+  );
+
+  const reconcileFromDatabase = useCallback(async (): Promise<boolean> => {
+    const curMatch = matchRef.current;
+    if (!curMatch || curMatch.status === "waiting" || curMatch.status === "cancelled") {
+      return false;
+    }
+
+    if (reconcilingDbPromiseRef.current) {
+      return reconcilingDbPromiseRef.current;
+    }
+
+    const targetMatchId = curMatch.id;
+    const promise = (async (): Promise<boolean> => {
+      const fetched = await fetchMatchWithTimeout(targetMatchId, DB_RECONCILE_TIMEOUT_MS);
+      if (!fetched || !mountedRef.current || activeMatchIdRef.current !== targetMatchId) {
+        return false;
+      }
+
+      if (fetched.status === "cancelled") {
+        clearTurnTimers();
+        setFlightTiming(null);
+        setIsDudLocked(false);
+        setIsSinkingCinematic(false);
+        setRestartOffer(null);
+        matchRef.current = fetched;
+        setMatch(fetched);
+        return true;
+      }
+
+      if (fetched.status === "completed") {
+        completedSentRef.current = true;
+        matchRef.current = fetched;
+        setMatch(fetched);
+        const baseState =
+          fetched.live_state ??
+          stateRef.current ??
+          createInitialBattleState({
+            items: fetched.settings_snapshot.items,
+            shipHealth: fetched.settings_snapshot.shipHealth,
+            attackerRole: "host",
+          });
+        const completedState = deriveCompletedBattleState(fetched, baseState);
+        return applyAuthoritativeState(completedState, "db", null);
+      }
+
+      if (fetched.status === "active" && fetched.live_state) {
+        if (fetched.live_state.phase === "torpedo_in_flight") {
+          return false;
+        }
+        return applyAuthoritativeState(fetched.live_state, "db", null);
+      }
+
+      return false;
+    })();
+
+    reconcilingDbPromiseRef.current = promise;
+    try {
+      return await promise;
+    } finally {
+      if (reconcilingDbPromiseRef.current === promise) {
+        reconcilingDbPromiseRef.current = null;
+      }
+    }
+  }, [applyAuthoritativeState, clearTurnTimers]);
+
+  useEffect(() => {
+    reconcileFromDatabaseRef.current = reconcileFromDatabase;
+  }, [reconcileFromDatabase]);
 
   // Load match record on mount / matchId change
   useEffect(() => {
     if (!matchId || !userId) return;
     let cancelled = false;
     completedSentRef.current = false;
+    lastResolvedShotRef.current = null;
+    lastResyncRequestAtRef.current = -Infinity;
+    lastCounterSyncRef.current = null;
+    reconcilingDbPromiseRef.current = null;
     clearTurnTimers();
 
     const load = async () => {
@@ -305,53 +643,9 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         // Normalize state on load for completed matches or interrupted in-flight shots
         let sanitizedState: LiveBattleState = initialState;
         if (fetched.status === "completed") {
-          const finalHostHp = fetched.host_hp_remaining ?? initialState.hostHp;
-          const finalGuestHp = fetched.guest_hp_remaining ?? initialState.guestHp;
-          const derivedWinnerRole: PlayerRole | null =
-            fetched.winner_id === fetched.host_id
-              ? "host"
-              : fetched.winner_id === fetched.guest_id
-                ? "guest"
-                : null;
-          sanitizedState = {
-            ...initialState,
-            phase: "finished",
-            hostHp: finalHostHp,
-            guestHp: finalGuestHp,
-            hostShotsFired: fetched.host_shots_fired,
-            guestShotsFired: fetched.guest_shots_fired,
-            hostIntercepts: fetched.host_intercepts,
-            guestIntercepts: fetched.guest_intercepts,
-            hostDuds: fetched.host_duds,
-            guestDuds: fetched.guest_duds,
-            totalTurns: fetched.total_turns,
-            activeShot: null,
-            winnerRole: derivedWinnerRole,
-            finishReason:
-              initialState.finishReason ??
-              (finalHostHp <= 0 || finalGuestHp <= 0 ? "ship_sunk" : "ammo_depleted"),
-          };
+          sanitizedState = deriveCompletedBattleState(fetched, initialState);
         } else if (initialState.phase === "torpedo_in_flight" && fetched.status === "active") {
-          const restoredPairId = initialState.activeShot?.pairId;
-          const hostAmmoIds =
-            restoredPairId &&
-            initialState.attackerRole === "host" &&
-            !initialState.hostAmmoIds.includes(restoredPairId)
-              ? [...initialState.hostAmmoIds, restoredPairId]
-              : initialState.hostAmmoIds;
-          const guestAmmoIds =
-            restoredPairId &&
-            initialState.attackerRole === "guest" &&
-            !initialState.guestAmmoIds.includes(restoredPairId)
-              ? [...initialState.guestAmmoIds, restoredPairId]
-              : initialState.guestAmmoIds;
-          sanitizedState = {
-            ...initialState,
-            phase: "attack_select",
-            hostAmmoIds,
-            guestAmmoIds,
-            activeShot: null,
-          };
+          sanitizedState = sanitizeInterruptedFlightState(initialState);
         }
 
         updateBattleState(sanitizedState);
@@ -497,82 +791,70 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       if (!curMatch || !curState) return;
 
       if (event.type === "sync_request") {
-        if (curState.phase !== "waiting") {
-          const shotElapsedMs =
-            curState.phase === "torpedo_in_flight" && curState.activeShot
-              ? Math.max(0, performance.now() - shotLaunchedPerfMsRef.current)
-              : null;
-          realtimeRef.current?.send({
-            type: "sync_state",
-            state: curState,
-            shotElapsedMs,
-          });
-        }
+        sendCurrentSyncState(true);
         return;
       }
 
       if (event.type === "sync_state") {
-        if (event.state.seq > curState.seq) {
-          updateBattleState(event.state);
-          if (
-            event.state.phase === "torpedo_in_flight" &&
-            event.state.activeShot &&
-            event.shotElapsedMs !== null
-          ) {
-            const shot = event.state.activeShot;
-            const launchAtMs = performance.now() - event.shotElapsedMs;
-            shotLaunchedPerfMsRef.current = launchAtMs;
-            setFlightTiming({
-              shotId: shot.shotId,
-              launchAtMs,
-              durationMs: shot.travelDurationMs,
-            });
-            setIsDudLocked(false);
-            const remainingMs = Math.max(500, shot.travelDurationMs - event.shotElapsedMs);
-            emitSceneEffect({
-              kind: "launch",
-              shotId: shot.shotId,
-              fromRole: event.state.attackerRole,
-              labelJa: shot.ja,
-              durationMs: remainingMs,
-            });
-            const defenderIsMe = myRoleRef.current === getOtherRole(event.state.attackerRole);
-            scheduleShotTimers(shot.shotId, remainingMs, defenderIsMe);
-          } else if (event.state.phase === "learning_pause") {
-            scheduleLearningPauseEnd(event.state.seq);
-          } else if (
-            curState.phase !== "finished" &&
-            event.state.phase === "finished" &&
-            event.state.finishReason === "ship_sunk"
-          ) {
-            clearTurnTimers();
-            setFlightTiming(null);
-            setIsDudLocked(false);
-            const sunkRole: PlayerRole = event.state.hostHp <= 0 ? "host" : "guest";
-            emitSceneEffect({
-              kind: "impact",
-              shotId: `sync-sink-${event.state.seq}`,
-              defenderRole: sunkRole,
-              sunk: true,
-            });
-            startSinkingCinematic();
-          }
-        }
+        const myCurrentRole = myRoleRef.current;
+        if (!myCurrentRole) return;
+        const senderRole = event.senderRole ?? getOtherRole(myCurrentRole);
+        applyAuthoritativeState(event.state, senderRole, event.shotElapsedMs);
         return;
       }
 
       if (event.type === "torpedo_launched") {
-        if (event.seq <= curState.seq && curState.phase !== "attack_select") return;
+        // Idempotent ignore on duplicate retry of the active shot
+        if (
+          curState.phase === "torpedo_in_flight" &&
+          curState.activeShot?.shotId === event.shotId
+        ) {
+          return;
+        }
+
+        // If the attacker's learning_pause timer ended slightly earlier than ours, finish it first
+        let baseState = curState;
+        if (
+          curState.phase === "learning_pause" &&
+          curState.attackerRole === event.attackerRole &&
+          event.seq === curState.seq + 2
+        ) {
+          if (learningTimerRef.current !== null) {
+            window.clearTimeout(learningTimerRef.current);
+            learningTimerRef.current = null;
+          }
+          baseState = finishLearningPause(curState);
+        }
+
+        const isExpectedLaunch =
+          baseState.phase === "attack_select" &&
+          baseState.attackerRole === event.attackerRole &&
+          event.seq === baseState.seq + 1;
+
+        if (!isExpectedLaunch) {
+          // Never corrupt flightTiming or cancel active shot timers on an out-of-sync launch
+          if (event.seq >= curState.seq) {
+            requestResync();
+          }
+          return;
+        }
+
         const items = curMatch.settings_snapshot.items;
         const pair = items.find((i) => i.id === event.pairId);
         if (!pair) return;
 
-        const next = launchTorpedo(curState, items, {
+        const next = launchTorpedo(baseState, items, {
           pairId: event.pairId,
           shotId: event.shotId,
           defenseOptionIds: event.defenseOptionIds,
           travelDurationMs: event.travelDurationMs,
         });
+        if (next === baseState) {
+          requestResync();
+          return;
+        }
+
+        clearTurnTimers();
         updateBattleState(next);
         const nowMs = performance.now();
         shotLaunchedPerfMsRef.current = nowMs;
@@ -597,10 +879,14 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       }
 
       if (event.type === "dud_fired") {
+        if (event.seq <= curState.seq) {
+          return;
+        }
         if (
           curState.phase !== "torpedo_in_flight" ||
           curState.activeShot?.shotId !== event.shotId
         ) {
+          requestResync();
           return;
         }
         const defenderRole = getOtherRole(curState.attackerRole);
@@ -623,11 +909,18 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
           curState.phase !== "torpedo_in_flight" ||
           curState.activeShot?.shotId !== event.shotId
         ) {
+          const lastResolved = lastResolvedShotRef.current;
+          const isDuplicateIntercept =
+            lastResolved?.shotId === event.shotId && lastResolved.kind === "intercept";
+          if (!isDuplicateIntercept && event.seq >= curState.seq) {
+            requestResync();
+          }
           return;
         }
         clearTurnTimers();
         setFlightTiming(null);
         setIsDudLocked(false);
+        lastResolvedShotRef.current = { shotId: event.shotId, kind: "intercept" };
         const defenderRole = getOtherRole(curState.attackerRole);
         const progress = Math.min(
           0.95,
@@ -648,7 +941,25 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       }
 
       if (event.type === "torpedo_impact") {
-        triggerTorpedoImpact(event.shotId, event.dudAttempts, false);
+        if (
+          curState.phase === "torpedo_in_flight" &&
+          curState.activeShot?.shotId === event.shotId
+        ) {
+          triggerTorpedoImpact(event.shotId, event.dudAttempts, false);
+          return;
+        }
+        const lastResolved = lastResolvedShotRef.current;
+        if (lastResolved?.shotId === event.shotId && lastResolved.kind === "impact") {
+          return;
+        }
+        if (lastResolved?.shotId === event.shotId && lastResolved.kind === "intercept") {
+          // Attacker watchdog fired a false impact after we intercepted — push authoritative state
+          sendCurrentSyncState(false);
+          return;
+        }
+        if (event.seq >= curState.seq) {
+          requestResync();
+        }
         return;
       }
 
@@ -656,10 +967,13 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
         if (curState.phase === "learning_pause") {
           clearTurnTimers();
           updateBattleState(finishLearningPause(curState));
+        } else if (event.seq > curState.seq) {
+          requestResync();
         }
       }
     };
 
+    let hasSubscribedOnce = false;
     const client = subscribeVocabBattleChannel({
       matchId,
       userId,
@@ -668,8 +982,10 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       onStatusChange: (status) => {
         setChannelStatus(status);
         if (status === "SUBSCRIBED" && matchRef.current?.status === "active") {
+          const isReconnect = hasSubscribedOnce;
+          hasSubscribedOnce = true;
           const role = myRoleRef.current;
-          if (role === "guest") {
+          if (role === "guest" && !isReconnect) {
             client.send({
               type: "player_joined",
               matchId,
@@ -679,6 +995,9 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
           }
           if (role) {
             client.send({ type: "sync_request", requesterRole: role });
+          }
+          if (isReconnect) {
+            void reconcileFromDatabaseRef.current?.();
           }
         }
       },
@@ -694,16 +1013,78 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
     matchId,
     userId,
     hasMatch,
+    applyAuthoritativeState,
     clearTurnTimers,
     emitSceneEffect,
     persistCompletion,
-    scheduleLearningPauseEnd,
+    requestResync,
     scheduleDudUnlock,
     scheduleShotTimers,
-    startSinkingCinematic,
+    sendCurrentSyncState,
     triggerTorpedoImpact,
     updateBattleState,
   ]);
+
+  // Mobile wake-up & network recovery: reconcile with peer + DB when tab returns or network comes back
+  const isMatchActive = match?.status === "active";
+  useEffect(() => {
+    if (!matchId || !userId || !isMatchActive) return;
+
+    const handleWakeOrOnline = () => {
+      if (document.hidden || document.visibilityState !== "visible") return;
+      requestResync({ includeDb: true });
+    };
+
+    document.addEventListener("visibilitychange", handleWakeOrOnline);
+    window.addEventListener("online", handleWakeOrOnline);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleWakeOrOnline);
+      window.removeEventListener("online", handleWakeOrOnline);
+    };
+  }, [matchId, userId, isMatchActive, requestResync]);
+
+  // Defense-in-depth stall guard: never allow torpedo_in_flight to stay frozen at 0.0s indefinitely
+  const activeShotId =
+    battleState?.phase === "torpedo_in_flight" ? (battleState.activeShot?.shotId ?? null) : null;
+  const activeShotTravelMs =
+    battleState?.phase === "torpedo_in_flight"
+      ? (battleState.activeShot?.travelDurationMs ?? null)
+      : null;
+
+  useEffect(() => {
+    if (!activeShotId || !activeShotTravelMs || !isMatchActive) return;
+
+    const stallGuardMs = activeShotTravelMs + ATTACKER_WATCHDOG_BUFFER_MS + STALL_GUARD_EXTRA_MS;
+    const guardTimerId = window.setTimeout(() => {
+      void (async () => {
+        const curState = stateRef.current;
+        if (
+          !curState ||
+          curState.phase !== "torpedo_in_flight" ||
+          curState.activeShot?.shotId !== activeShotId
+        ) {
+          return;
+        }
+        requestResync({ force: true, includeDb: false });
+        const adopted = await (reconcileFromDatabaseRef.current?.() ?? Promise.resolve(false));
+        if (adopted || !mountedRef.current || activeMatchIdRef.current !== matchRef.current?.id) {
+          return;
+        }
+        const latestState = stateRef.current;
+        if (
+          latestState?.phase === "torpedo_in_flight" &&
+          latestState.activeShot?.shotId === activeShotId
+        ) {
+          triggerTorpedoImpact(activeShotId, undefined, true);
+        }
+      })();
+    }, stallGuardMs);
+
+    return () => {
+      window.clearTimeout(guardTimerId);
+    };
+  }, [activeShotId, activeShotTravelMs, isMatchActive, requestResync, triggerTorpedoImpact]);
 
   const isFlightActive =
     battleState?.phase === "torpedo_in_flight" && Boolean(battleState.activeShot);
@@ -820,6 +1201,7 @@ export function useVocabBattleMatch(options: UseVocabBattleMatchOptions) {
       clearTurnTimers();
       setFlightTiming(null);
       setIsDudLocked(false);
+      lastResolvedShotRef.current = { shotId: shot.shotId, kind: "intercept" };
       const elapsedMs = Math.max(0, nowMs - shotLaunchedPerfMsRef.current);
       const progress = Math.min(0.95, Math.max(0.08, elapsedMs / shot.travelDurationMs));
 

@@ -269,7 +269,7 @@ export function applyInterceptSuccess(
   if (nextAttackerAmmo.length === 0) {
     return {
       ...state,
-      seq: state.seq + 1,
+      seq: state.seq + 1 + extraDuds,
       phase: "finished",
       attackerRole: defenderRole,
       attackerStreak: 0,
@@ -295,7 +295,7 @@ export function applyInterceptSuccess(
 
   return {
     ...state,
-    seq: state.seq + 1,
+    seq: state.seq + 1 + extraDuds,
     phase: "attack_select",
     attackerRole: defenderRole,
     attackerStreak: 0,
@@ -346,7 +346,7 @@ export function applyTorpedoImpact(
   if (defenderSunk) {
     return {
       ...state,
-      seq: state.seq + 1,
+      seq: state.seq + 1 + extraDuds,
       phase: "finished",
       hostHp: nextHostHp,
       guestHp: nextGuestHp,
@@ -371,7 +371,7 @@ export function applyTorpedoImpact(
   if (nextAttackerAmmo.length === 0) {
     return {
       ...state,
-      seq: state.seq + 1,
+      seq: state.seq + 1 + extraDuds,
       phase: "finished",
       attackerRole: nextAttackerRole,
       attackerStreak: finalStreak,
@@ -398,7 +398,7 @@ export function applyTorpedoImpact(
 
   return {
     ...state,
-    seq: state.seq + 1,
+    seq: state.seq + 1 + extraDuds,
     phase: "learning_pause",
     attackerRole: nextAttackerRole,
     attackerStreak: finalStreak,

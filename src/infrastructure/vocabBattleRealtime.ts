@@ -15,6 +15,8 @@ export interface SubscribeVocabBattleOptions {
   onStatusChange?: (status: string) => void;
 }
 
+const BROADCAST_RETRY_DELAYS_MS = [250, 600] as const;
+
 export function subscribeVocabBattleChannel(
   options: SubscribeVocabBattleOptions,
 ): VocabBattleRealtimeClient {
@@ -24,6 +26,27 @@ export function subscribeVocabBattleChannel(
       presence: { key: options.userId },
     },
   });
+
+  let unsubscribed = false;
+  const pendingRetryCleanups = new Set<() => void>();
+
+  const waitRetryDelay = (delayMs: number): Promise<boolean> =>
+    new Promise((resolve) => {
+      if (unsubscribed) {
+        resolve(false);
+        return;
+      }
+      const cancel = () => {
+        window.clearTimeout(timerId);
+        pendingRetryCleanups.delete(cancel);
+        resolve(false);
+      };
+      const timerId = window.setTimeout(() => {
+        pendingRetryCleanups.delete(cancel);
+        resolve(!unsubscribed);
+      }, delayMs);
+      pendingRetryCleanups.add(cancel);
+    });
 
   const emitPresence = () => {
     const state = channel.presenceState();
@@ -60,17 +83,43 @@ export function subscribeVocabBattleChannel(
   return {
     send: async (event: BattleBroadcastEvent) => {
       const validated = BattleBroadcastEventSchema.parse(event);
-      try {
-        await channel.send({
-          type: "broadcast",
-          event: "battle_event",
-          payload: validated,
-        });
-      } catch (err) {
-        console.warn("[VocabBattleRealtime] Broadcast send error:", err);
+      let lastFailure: unknown = null;
+
+      for (let attempt = 0; attempt <= BROADCAST_RETRY_DELAYS_MS.length; attempt++) {
+        if (unsubscribed) return;
+        try {
+          const status = await channel.send({
+            type: "broadcast",
+            event: "battle_event",
+            payload: validated,
+          });
+          if (status === "ok") {
+            return;
+          }
+          lastFailure = status;
+        } catch (err) {
+          lastFailure = err;
+        }
+
+        const retryDelayMs = BROADCAST_RETRY_DELAYS_MS[attempt];
+        if (retryDelayMs === undefined) break;
+        const shouldContinue = await waitRetryDelay(retryDelayMs);
+        if (!shouldContinue) return;
+      }
+
+      if (!unsubscribed) {
+        console.warn(
+          `[VocabBattleRealtime] Broadcast "${validated.type}" failed after retries:`,
+          lastFailure,
+        );
       }
     },
     unsubscribe: async () => {
+      unsubscribed = true;
+      for (const cancel of Array.from(pendingRetryCleanups)) {
+        cancel();
+      }
+      pendingRetryCleanups.clear();
       try {
         await channel.untrack();
       } catch {

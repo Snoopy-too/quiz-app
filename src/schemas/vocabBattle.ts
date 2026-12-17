@@ -213,6 +213,7 @@ export const BattleBroadcastEventSchema = z.discriminatedUnion("type", [
     type: z.literal("sync_state"),
     state: LiveBattleStateSchema,
     shotElapsedMs: z.number().nonnegative().nullable(),
+    senderRole: PlayerRoleSchema.optional(),
   }),
 ]);
 

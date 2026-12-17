@@ -549,19 +549,21 @@ export async function checkpointBattleMatchState(
   matchId: string,
   liveState: LiveBattleState,
 ): Promise<void> {
+  const validated = LiveBattleStateSchema.parse(liveState);
+
   const { error } = await supabase
     .from("vocab_battle_matches")
     .update({
-      live_state: liveState as unknown as Json,
-      host_hp_remaining: liveState.hostHp,
-      guest_hp_remaining: liveState.guestHp,
-      host_shots_fired: liveState.hostShotsFired,
-      guest_shots_fired: liveState.guestShotsFired,
-      host_intercepts: liveState.hostIntercepts,
-      guest_intercepts: liveState.guestIntercepts,
-      host_duds: liveState.hostDuds,
-      guest_duds: liveState.guestDuds,
-      total_turns: liveState.totalTurns,
+      live_state: validated as unknown as Json,
+      host_hp_remaining: validated.hostHp,
+      guest_hp_remaining: validated.guestHp,
+      host_shots_fired: validated.hostShotsFired,
+      guest_shots_fired: validated.guestShotsFired,
+      host_intercepts: validated.hostIntercepts,
+      guest_intercepts: validated.guestIntercepts,
+      host_duds: validated.hostDuds,
+      guest_duds: validated.guestDuds,
+      total_turns: validated.totalTurns,
     })
     .eq("id", matchId)
     .eq("status", "active");
